@@ -80,9 +80,33 @@ class Settings:
     )
     resolve_cache_ttl: int = field(default_factory=lambda: _int("LINKORA_RESOLVE_CACHE_TTL", 900))
 
+    # Email (password reset + verification). Empty SMTP_HOST = email
+    # sending disabled: reset/verify tokens are still created, the message
+    # is only logged server-side (body only in development), and in
+    # non-production the token is returned in the API response for testing.
+    # Never put real SMTP credentials in the repo; .env only.
+    smtp_host: str = field(default_factory=lambda: os.environ.get("SMTP_HOST", ""))
+    smtp_port: int = field(default_factory=lambda: _int("SMTP_PORT", 587))
+    smtp_user: str = field(default_factory=lambda: os.environ.get("SMTP_USER", ""))
+    smtp_password: str = field(default_factory=lambda: os.environ.get("SMTP_PASSWORD", ""))
+    smtp_from: str = field(default_factory=lambda: os.environ.get("SMTP_FROM", ""))
+    # Optional public base URL used to build links inside emails,
+    # e.g. https://api.example.com (no trailing slash needed).
+    public_base_url: str = field(
+        default_factory=lambda: os.environ.get("LINKORA_PUBLIC_BASE_URL", "").rstrip("/")
+    )
+
+    # Google Sign-In: the OAuth *web* client id the Android app requests
+    # ID tokens for. Empty = POST /api/auth/google returns 501.
+    google_client_id: str = field(
+        default_factory=lambda: os.environ.get("GOOGLE_CLIENT_ID", "")
+    )
+
     # Rate limits (token bucket: capacity per refill window in seconds)
     guest_resolve_per_min: int = field(default_factory=lambda: _int("LINKORA_GUEST_RESOLVE_PM", 10))
     user_resolve_per_min: int = field(default_factory=lambda: _int("LINKORA_USER_RESOLVE_PM", 30))
+    guest_search_per_min: int = field(default_factory=lambda: _int("LINKORA_GUEST_SEARCH_PM", 10))
+    user_search_per_min: int = field(default_factory=lambda: _int("LINKORA_USER_SEARCH_PM", 30))
     guest_jobs_per_hour: int = field(default_factory=lambda: _int("LINKORA_GUEST_JOBS_PH", 20))
     user_jobs_per_hour: int = field(default_factory=lambda: _int("LINKORA_USER_JOBS_PH", 100))
     global_per_min: int = field(default_factory=lambda: _int("LINKORA_GLOBAL_PM", 240))

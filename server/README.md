@@ -15,20 +15,33 @@ Cloudflare).
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/health` | – | Liveness + cache backend |
-| POST | `/api/resolve` | guest or user | `{url}` → title/thumbnail/duration + video qualities (with sizes) + MP3/M4A options |
+| POST | `/api/resolve` | guest or user | `{url}` → single video (`type:"video"`, title/thumbnail/duration + qualities + MP3/M4A) or playlist (`type:"playlist"`, `count`, `items[]` of title/url/duration_seconds/thumbnail/uploader; capped 50 items signed-in, 20 guest) |
+| POST | `/api/search` | guest or user | `{query, limit?≤20}` → YouTube search items (title/url/duration_seconds/thumbnail/uploader), cached |
 | POST | `/api/jobs` | guest or user | `{url, format_id, kind}` → `202` + job (queued; identical requests dedupe) |
 | GET | `/api/jobs/{id}` | creator only | Status, progress %, queue position; when `ready`, a signed `download_url`. Only the user/guest-device that created the job may poll it (others get 404) |
 | GET | `/api/jobs/{id}/file?token=…` | signed token | Stream the finished file (token expires in 10 min by default) |
-| POST | `/api/auth/register` | – | `{email, password, device_name?}` → access + refresh tokens + `session_id` |
-| POST | `/api/auth/login` | – | Login (rate-limited, progressive delay, lockout); optional `device_name` labels the device session |
+| POST | `/api/auth/register` | – | `{email, password, device_name?}` → tokens + `session_id` + `email_verified:false`; sends a verification code by email |
+| POST | `/api/auth/login` | – | Login (rate-limited, progressive delay, lockout); optional `device_name`; response includes `email_verified` |
+| POST | `/api/auth/google` | – | `{id_token, device_name?}` → tokens (501 until `GOOGLE_CLIENT_ID` is set) |
+| POST | `/api/auth/forgot-password` | – | `{email}` → always generic `200` (no user enumeration); emails a single-use reset code (30 min) |
+| POST | `/api/auth/reset-password` | reset code | `{token, new_password}` → sets password, revokes **all** sessions |
+| POST | `/api/auth/verify-email` | verify code | `{token}` → `email_verified:true` (24 h, single-use; login is never blocked) |
+| POST | `/api/auth/resend-verification` | access token | Re-email a verification code |
+| POST | `/api/auth/change-password` | access token | `{current_password, new_password}`; other devices logged out (current kept when `X-Session-Id` is sent) |
 | POST | `/api/auth/refresh` | refresh token | Rotate refresh token (reuse revokes the whole family) |
 | POST | `/api/auth/logout` | refresh token | Revoke the session family |
-| GET | `/api/me` | access token | Current user |
+| GET | `/api/me` | access token | Current user (`id`, `email`, `email_verified`) |
+| DELETE | `/api/me` | access token | `{password}` → permanently delete account, sessions, tokens, login events (crash reports anonymized) |
+| POST | `/api/me/push-token` | access token | `{token, platform: android\|ios\|web}` register a push token (registration only; no FCM sending yet) |
+| DELETE | `/api/me/push-token` | access token | `{token}` unregister (idempotent) |
 | GET | `/api/me/sessions` | access token | Devices signed in to my account (device, IP, signed-in/last-active; send `X-Session-Id` to mark "this device") |
 | DELETE | `/api/me/sessions/{session_id}` | access token | Log out one of my own devices |
-| GET | `/api/me/login-history` | access token | My recent login events (login / failed / logout / register) |
-| GET | `/api/admin/overview` | `X-Admin-Token` | Total users, active sessions/devices, logins (24h), recent logins |
+| GET | `/api/me/login-history` | access token | My recent login events (login / failed / logout / register / password reset / Google …) |
+| POST | `/api/crash-reports` | guest or user | `{app_version, android_version?, device_model?, stack_trace ≤16 KB, message?}` → `201` |
+| GET | `/api/admin/overview` | `X-Admin-Token` | Total/verified users, active sessions/devices, logins (24h), crash-report count, recent logins |
 | GET | `/api/admin/login-events` | `X-Admin-Token` | Recent login events across all users |
+| GET | `/api/admin/crash-reports` | `X-Admin-Token` | Recent crash reports |
+| GET | `/admin` | – | Static dashboard page (no data; prompts for the admin token, kept in `sessionStorage` only) |
 
 **Staying signed in:** access tokens last ~15 minutes, refresh tokens
 ~30 days and rotate on every use. The app stores both (Keystore-encrypted),
@@ -48,6 +61,51 @@ endpoints return 404 as if they do not exist. Example:
 curl -s https://api.example.com/api/admin/overview \
   -H "X-Admin-Token: $LINKORA_ADMIN_TOKEN"
 ```
+
+Or open `GET /admin` in a browser: a single static page (no external
+assets) that asks for the admin token, keeps it in `sessionStorage` only,
+and renders the overview, login events and crash reports. The page itself
+is public but contains no data; if `LINKORA_ADMIN_TOKEN` is unset the APIs
+404 and the page says so.
+
+**Password reset & email verification:** reset/verify codes are random,
+single-use, stored only as SHA-256 hashes (`password_resets` /
+`email_verifications` tables), expiring in 30 minutes / 24 hours; a new
+code invalidates earlier unused ones. `forgot-password` always returns the
+same generic 200 whether or not the account exists, and is rate-limited per
+IP and per IP+email. A successful reset revokes every session. Email is
+sent with stdlib `smtplib` + STARTTLS when `SMTP_HOST`/`SMTP_PORT`/
+`SMTP_USER`/`SMTP_PASSWORD`/`SMTP_FROM` are set (see `.env.example`);
+`LINKORA_PUBLIC_BASE_URL` adds a link to the email. Without SMTP the
+message is only logged server-side (full body only in development) — set
+SMTP before real launch, or users cannot recover accounts. In
+non-production only, responses include `dev_reset_token` /
+`dev_email_verification_token` for testing; they are never present when
+`LINKORA_ENV=production`. Verification never blocks login; `email_verified`
+is exposed in register/login/Google responses and `GET /api/me`.
+
+**Google Sign-In:** set `GOOGLE_CLIENT_ID` to the OAuth *web* client id.
+The app posts the Google ID token to `POST /api/auth/google`; the server
+verifies it via Google's `tokeninfo` endpoint (audience must equal
+`GOOGLE_CLIENT_ID`, email must be verified), then finds the account by
+Google subject id, links it to an existing account with the same verified
+email, or creates a verified account. Google-created accounts store a hash
+of a random unusable password, so password login (and password-confirmed
+account deletion) only works after setting a password via
+forgot-password. Unset `GOOGLE_CLIENT_ID` → `501`.
+
+**Search & playlists:** `POST /api/search` runs yt-dlp `ytsearch` (flat,
+cached, guest limit lower). Playlist URLs (e.g. `youtube.com/playlist?list=…`)
+resolve with `--flat-playlist` to `{type:"playlist", title, count, items}`;
+a watch URL that merely carries `list=` still resolves as the single video.
+Each playlist item's `url` can be fed back into `/api/resolve` / `/api/jobs`.
+
+**Crash reports & push tokens:** the app posts crashes to
+`POST /api/crash-reports` (no login needed; the user is recorded when a
+token is present; stack trace capped at 16 KB; rate-limited). Read them via
+`GET /api/admin/crash-reports` or the `/admin` page. Push tokens can be
+registered/unregistered per user (`push_tokens` table); actually sending
+via FCM is future work and needs a Firebase project + service-account key.
 
 Guests should send a stable anonymous `X-Device-Id` header; it is used only
 for rate limiting and job ownership. Logged-in users get higher limits.
@@ -115,6 +173,12 @@ The yt-dlp resolver is stubbed in tests, so no network is needed.
 - **Tokens:** 15-minute HS256 access JWTs; opaque rotating refresh tokens
   stored only as SHA-256 hashes, with reuse detection that revokes the
   whole token family. Download links are HMAC-signed and short-lived.
+  Password-reset / email-verification codes are likewise hashed,
+  single-use and short-lived; forgot-password answers generically (no
+  user enumeration) and a reset revokes all sessions. Note access JWTs
+  are stateless: after a password change/reset/delete, an already-issued
+  access token can live out its ≤15-minute life for non-account
+  endpoints (`/api/me` re-checks the user row).
 - **SSRF / hostile URLs:** http/https only, no embedded credentials, ports
   80/443 only, strict five-platform domain allowlist, and hostnames must
   resolve exclusively to public IPs. yt-dlp runs as a subprocess with an
