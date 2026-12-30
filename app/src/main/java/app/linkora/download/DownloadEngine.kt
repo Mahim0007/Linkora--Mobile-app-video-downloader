@@ -167,10 +167,17 @@ class DownloadEngine(
 
     fun retry(id: Long) = resume(id)
 
-    fun delete(item: DownloadItem) {
+    /**
+     * deleteFile=true  -> "Delete from device": file + history entry gone.
+     * deleteFile=false -> "Delete from this app": history entry only,
+     * the downloaded file stays in Downloads/Linkora on the device.
+     */
+    fun delete(item: DownloadItem, deleteFile: Boolean = true) {
         jobs[item.id]?.cancel()
-        item.filePath?.let { runCatching { File(it).delete() } }
-        partFile(item).delete()
+        if (deleteFile) {
+            item.filePath?.let { runCatching { File(it).delete() } }
+            partFile(item).delete()
+        }
         db.delete(item.id)
         refresh()
     }
