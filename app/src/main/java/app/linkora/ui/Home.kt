@@ -31,7 +31,16 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material.icons.filled.LockOff
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -42,6 +51,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -76,6 +86,7 @@ import app.linkora.net.ResolveResult
 import app.linkora.net.SearchItem
 import kotlinx.coroutines.launch
 import app.linkora.theme.LocalLinkoraColors
+import app.linkora.theme.MonoFont
 
 sealed class HomeState {
     data object Idle : HomeState()
@@ -345,10 +356,15 @@ fun HomeScreen(
             item { SectionTitle("Recent saves", "See all") { onOpenLibrary() } }
             items(recent.take(5), key = { it.id }) { item ->
                 DownloadRow(item, onClick = { onPlayItem(item) }) {
-                    Icon(Icons.Filled.MoreVert, "Options", tint = c.secondaryInk,
-                        modifier = Modifier.size(23.dp)
-                            .clickable { optionsFor = item }
-                            .padding(2.dp))
+                    Box(
+                        Modifier.size(42.dp).clip(RoundedCornerShape(13.dp))
+                            .background(c.raised)
+                            .clickable { optionsFor = item },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Filled.MoreVert, "Options",
+                            tint = c.secondaryInk, modifier = Modifier.size(22.dp))
+                    }
                 }
             }
         }
@@ -439,6 +455,17 @@ private fun MediaCard(
                 Icon(Icons.Filled.PlayArrow, null, tint = Color.White,
                     modifier = Modifier.size(30.dp))
             }
+            media.formats.filter { it.kind == MediaKind.VIDEO }
+                .maxByOrNull { it.sizeBytes }?.let { top ->
+                    Text(
+                        top.label, color = Color.White, fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold, fontFamily = MonoFont,
+                        modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Color.Black.copy(alpha = 0.65f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
             if (media.durationSec > 0) {
                 Text(
                     formatDuration(media.durationSec), color = Color.White, fontSize = 12.sp,
@@ -457,7 +484,7 @@ private fun MediaCard(
             Text(media.author, color = c.secondaryInk, fontSize = 13.5.sp)
             best?.let {
                 Text("${it.ext.uppercase()} · ${formatBytes(it.sizeBytes)}",
-                    color = c.secondaryInk, fontSize = 13.sp)
+                    color = c.secondaryInk, fontSize = 13.sp, fontFamily = MonoFont)
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -472,18 +499,29 @@ private fun MediaCard(
                     Box(
                         Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(12.dp))
                             .background(if (selected) c.surface else Color.Transparent)
+                            .border(1.dp, if (selected) c.border else Color.Transparent,
+                                RoundedCornerShape(12.dp))
                             .clickable { kind = k },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(label, fontSize = 14.5.sp, fontWeight = FontWeight.Bold,
-                            color = if (selected) c.ink else c.secondaryInk)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                if (k == MediaKind.VIDEO) Icons.Filled.Videocam
+                                else Icons.Filled.MusicNote,
+                                null, modifier = Modifier.size(19.dp),
+                                tint = if (selected) c.ink else c.secondaryInk,
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(label, fontSize = 14.5.sp, fontWeight = FontWeight.Bold,
+                                color = if (selected) c.ink else c.secondaryInk)
+                        }
                     }
                 }
         }
         Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
-                PrimaryButton(
+                WhiteButton(
                     text = if (kind == MediaKind.VIDEO) "Download video" else "Download audio MP3",
                     enabled = best != null,
                 ) { best?.let(onQuickDownload) }
@@ -589,9 +627,46 @@ fun FormatSheet(
                         Text(format.detail, color = c.secondaryInk, fontSize = 12.5.sp)
                     }
                     Text(formatBytes(format.sizeBytes), color = c.ink,
-                        fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+                        fontWeight = FontWeight.Bold, fontSize = 14.5.sp,
+                        fontFamily = MonoFont)
                 }
             }
+            }
+            if (kind == MediaKind.VIDEO) {
+                val audioFormats = media.formats.filter { it.kind == MediaKind.AUDIO }
+                if (audioFormats.isNotEmpty()) {
+                    Spacer(Modifier.height(16.dp))
+                    Text("Or save audio track only", color = c.secondaryInk,
+                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        audioFormats.take(2).forEach { format ->
+                            Column(
+                                Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
+                                    .background(c.raised)
+                                    .clickable {
+                                        kind = MediaKind.AUDIO; selected = format
+                                    }
+                                    .padding(16.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Filled.MusicNote, null, tint = c.accent,
+                                        modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(7.dp))
+                                    Text(format.label, color = c.ink,
+                                        fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+                                }
+                                Spacer(Modifier.height(5.dp))
+                                Text(
+                                    "${format.detail} · ${formatBytes(format.sizeBytes)}",
+                                    color = c.secondaryInk, fontSize = 12.sp,
+                                    fontFamily = MonoFont,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
         }
@@ -607,7 +682,15 @@ fun FormatSheet(
                     Text("Also keeps a copy inside Linkora Library",
                         color = c.secondaryInk, fontSize = 12.5.sp)
                 }
-                Switch(checked = saveToGallery, onCheckedChange = { saveToGallery = it })
+                Switch(
+                    checked = saveToGallery,
+                    onCheckedChange = { saveToGallery = it },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = c.success,
+                        checkedBorderColor = c.success,
+                    ),
+                )
             }
             Spacer(Modifier.height(16.dp))
             PrimaryButton(
@@ -615,6 +698,7 @@ fun FormatSheet(
                     "Download ${it.label} · ${formatBytes(it.sizeBytes)}"
                 } ?: "Download",
                 enabled = selected != null,
+                showDownloadIcon = true,
             ) { selected?.let(onDownload) }
         }
     }
@@ -671,32 +755,71 @@ private fun ErrorCard(
     onRetry: () -> Unit, onClear: () -> Unit,
 ) {
     val c = LocalLinkoraColors.current
-    val title = when (kind) {
-        ResolveResult.Kind.INVALID -> "Invalid or unsupported link"
-        ResolveResult.Kind.PRIVATE -> "Private or restricted video"
-        ResolveResult.Kind.OFFLINE -> "No internet connection"
-        ResolveResult.Kind.SERVER_BUSY -> "Server busy right now"
-        ResolveResult.Kind.UNKNOWN -> "Something went wrong"
+    val (title, body, action) = when (kind) {
+        ResolveResult.Kind.INVALID -> Triple(
+            "Invalid or unsupported link",
+            "Paste a valid YouTube, Instagram, Facebook, X, or Reddit video link.",
+            "Paste again")
+        ResolveResult.Kind.PRIVATE -> Triple(
+            "Private or restricted video",
+            "This video is private, age-locked, or removed by its creator.",
+            "Try another link")
+        ResolveResult.Kind.OFFLINE -> Triple(
+            "No internet connection",
+            "You appear to be offline. Reconnect to Wi-Fi or mobile data.",
+            "Retry")
+        ResolveResult.Kind.SERVER_BUSY -> Triple(
+            "Server busy right now",
+            "High extraction traffic at the moment. Your link is kept ready.",
+            "Retry in 5s")
+        ResolveResult.Kind.UNKNOWN -> Triple(
+            "Something went wrong", message, "Retry")
+    }
+    val icon = when (kind) {
+        ResolveResult.Kind.INVALID -> Icons.Filled.LinkOff
+        ResolveResult.Kind.PRIVATE -> Icons.Filled.Lock
+        ResolveResult.Kind.OFFLINE -> Icons.Filled.WifiOff
+        ResolveResult.Kind.SERVER_BUSY -> Icons.Filled.Dns
+        ResolveResult.Kind.UNKNOWN -> Icons.Filled.LinkOff
+    }
+    val tint = when (kind) {
+        ResolveResult.Kind.PRIVATE -> Color(0xFFF5A623)
+        ResolveResult.Kind.OFFLINE -> c.secondaryInk
+        else -> c.accent
     }
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(c.surface)
-            .border(1.dp, c.accent.copy(alpha = 0.5f), RoundedCornerShape(22.dp))
+            .border(1.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
             .padding(20.dp),
     ) {
-        Text(title, color = c.ink, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-        Spacer(Modifier.height(6.dp))
-        Text(message, color = c.secondaryInk, fontSize = 14.sp)
-        Spacer(Modifier.height(16.dp))
         Row {
             Box(
-                Modifier.clip(RoundedCornerShape(12.dp)).background(c.raised)
-                    .clickable { onClear() }.padding(horizontal = 18.dp, vertical = 12.dp),
-            ) { Text("Paste again", color = c.ink, fontWeight = FontWeight.Bold) }
-            Spacer(Modifier.width(10.dp))
+                Modifier.size(48.dp).clip(RoundedCornerShape(14.dp))
+                    .background(tint.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) { Icon(icon, null, tint = tint, modifier = Modifier.size(24.dp)) }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, color = c.ink, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(body, color = c.secondaryInk, fontSize = 13.5.sp)
+                if (kind != ResolveResult.Kind.UNKNOWN && message.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(message, color = c.mutedInk, fontSize = 12.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Box(
-                Modifier.clip(RoundedCornerShape(12.dp)).background(c.accent)
-                    .clickable { onRetry() }.padding(horizontal = 18.dp, vertical = 12.dp),
-            ) { Text("Retry", color = Color.White, fontWeight = FontWeight.Bold) }
+                Modifier.clip(RoundedCornerShape(12.dp)).background(c.raised)
+                    .clickable {
+                        if (action == "Retry" || action == "Retry in 5s") onRetry()
+                        else onClear()
+                    }
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+            ) { Text(action, color = c.ink, fontWeight = FontWeight.Bold) }
         }
     }
 }
