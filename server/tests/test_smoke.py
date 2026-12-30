@@ -198,3 +198,140 @@ def test_job_ownership_and_error_hiding(tmp_path):
             json={"url": "https://www.youtube.com/watch?v=x", "admin": True},
         )
         assert extra.status_code == 422
+
+
+def _register(client, email="user@example.com", device="Xiaomi Redmi Note 13"):
+    response = client.post(
+        "/api/auth/register",
+        json={"email": email, "password": "Tr0ub4dor&3-horse",
+              "device_name": device},
+    )
+    assert response.status_code == 201
+    return response.json()
+
+
+def test_login_history_sessions_and_revoke(tmp_path):
+    with make_client(tmp_path) as client:
+        first = _register(client)
+        assert first["session_id"]
+        # Failed then successful login from a second device.
+        assert client.post(
+            "/api/auth/login",
+            json={"email": "user@example.com", "password": "Wr0ng-Password!",
+                  "device_name": "Samsung Galaxy A15"},
+        ).status_code == 401
+        second = client.post(
+            "/api/auth/login",
+            json={"email": "user@example.com",
+                  "password": "Tr0ub4dor&3-horse",
+                  "device_name": "Samsung Galaxy A15"},
+        ).json()
+
+        headers = {"Authorization": f"Bearer {second['access_token']}",
+                   "X-Session-Id": second["session_id"]}
+        sessions = client.get("/api/me/sessions", headers=headers)
+        assert sessions.status_code == 200
+        body = sessions.json()
+        assert body["count"] == 2
+        devices = {s["device_name"]: s for s in body["sessions"]}
+        assert devices["Samsung Galaxy A15"]["current"] is True
+        assert devices["Xiaomi Redmi Note 13"]["current"] is False
+        assert devices["Xiaomi Redmi Note 13"]["ip"]
+        assert devices["Xiaomi Redmi Note 13"]["created_at"] > 0
+        assert devices["Xiaomi Redmi Note 13"]["last_used_at"] > 0
+
+        history = client.get("/api/me/login-history", headers=headers).json()
+        events = [e["event"] for e in history["events"]]
+        assert events[:3] == ["login", "login_failed", "register"]
+        assert history["events"][0]["device_name"] == "Samsung Galaxy A15"
+
+        # Revoke the first device: its refresh token must stop working.
+        first_session = devices["Xiaomi Redmi Note 13"]["session_id"]
+        revoked = client.delete(
+            f"/api/me/sessions/{first_session}", headers=headers
+        )
+        assert revoked.status_code == 200
+        assert client.post(
+            "/api/auth/refresh", json={"refresh_token": first["refresh_token"]}
+        ).status_code == 401
+        remaining = client.get("/api/me/sessions", headers=headers).json()
+        assert remaining["count"] == 1
+
+        # A stranger cannot see or revoke sessions; unknown id 404s.
+        assert client.get("/api/me/sessions").status_code == 401
+        assert client.get("/api/me/login-history").status_code == 401
+        assert client.delete(
+            "/api/me/sessions/nope", headers=headers
+        ).status_code == 404
+
+        # Logout is audit-logged too.
+        assert client.post(
+            "/api/auth/logout", json={"refresh_token": second["refresh_token"]}
+        ).status_code == 200
+        events = [e["event"] for e in
+                  client.get("/api/me/login-history", headers=headers)
+                  .json()["events"]]
+        assert "logout" in events
+
+
+def test_refresh_reuse_is_audit_logged(tmp_path):
+    with make_client(tmp_path) as client:
+        tokens = _register(client, email="reuse@example.com")
+        rotated = client.post(
+            "/api/auth/refresh", json={"refresh_token": tokens["refresh_token"]}
+        )
+        assert rotated.status_code == 200
+        assert rotated.json()["session_id"] == tokens["session_id"]
+        assert client.post(
+            "/api/auth/refresh", json={"refresh_token": tokens["refresh_token"]}
+        ).status_code == 401
+        headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+        events = [e["event"] for e in
+                  client.get("/api/me/login-history", headers=headers)
+                  .json()["events"]]
+        assert "refresh_reuse" in events
+
+
+def test_admin_disabled_without_token(tmp_path):
+    with make_client(tmp_path) as client:
+        assert client.get("/api/admin/overview").status_code == 404
+        assert client.get(
+            "/api/admin/overview", headers={"X-Admin-Token": "anything"}
+        ).status_code == 404
+        assert client.get("/api/admin/login-events").status_code == 404
+
+
+def test_admin_overview_and_login_events(tmp_path):
+    with make_client(tmp_path, admin_token="test-admin-token-123456") as client:
+        _register(client, email="one@example.com", device="Pixel 8")
+        _register(client, email="two@example.com", device="iPhone 15")
+        client.post(
+            "/api/auth/login",
+            json={"email": "one@example.com", "password": "Wr0ng-Password!"},
+        )
+        # Wrong / missing token is rejected.
+        assert client.get("/api/admin/overview").status_code == 401
+        assert client.get(
+            "/api/admin/overview", headers={"X-Admin-Token": "wrong"}
+        ).status_code == 401
+        assert client.get(
+            "/api/admin/login-events", headers={"X-Admin-Token": "wrong"}
+        ).status_code == 401
+
+        headers = {"X-Admin-Token": "test-admin-token-123456"}
+        overview = client.get("/api/admin/overview", headers=headers)
+        assert overview.status_code == 200
+        body = overview.json()
+        assert body["total_users"] == 2
+        assert body["active_sessions"] == 2
+        assert body["active_devices"] == 2
+        assert body["logins_last_24h"] == 2
+        recent = body["recent_logins"]
+        assert recent[0]["event"] == "login_failed"
+        assert recent[0]["email"] == "one@example.com"
+        assert {r["device_name"] for r in recent} >= {"Pixel 8", "iPhone 15"}
+
+        events = client.get(
+            "/api/admin/login-events?limit=2", headers=headers
+        ).json()["events"]
+        assert len(events) == 2

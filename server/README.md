@@ -19,11 +19,35 @@ Cloudflare).
 | POST | `/api/jobs` | guest or user | `{url, format_id, kind}` → `202` + job (queued; identical requests dedupe) |
 | GET | `/api/jobs/{id}` | creator only | Status, progress %, queue position; when `ready`, a signed `download_url`. Only the user/guest-device that created the job may poll it (others get 404) |
 | GET | `/api/jobs/{id}/file?token=…` | signed token | Stream the finished file (token expires in 10 min by default) |
-| POST | `/api/auth/register` | – | `{email, password}` → access + refresh tokens |
-| POST | `/api/auth/login` | – | Login (rate-limited, progressive delay, lockout) |
+| POST | `/api/auth/register` | – | `{email, password, device_name?}` → access + refresh tokens + `session_id` |
+| POST | `/api/auth/login` | – | Login (rate-limited, progressive delay, lockout); optional `device_name` labels the device session |
 | POST | `/api/auth/refresh` | refresh token | Rotate refresh token (reuse revokes the whole family) |
 | POST | `/api/auth/logout` | refresh token | Revoke the session family |
 | GET | `/api/me` | access token | Current user |
+| GET | `/api/me/sessions` | access token | Devices signed in to my account (device, IP, signed-in/last-active; send `X-Session-Id` to mark "this device") |
+| DELETE | `/api/me/sessions/{session_id}` | access token | Log out one of my own devices |
+| GET | `/api/me/login-history` | access token | My recent login events (login / failed / logout / register) |
+| GET | `/api/admin/overview` | `X-Admin-Token` | Total users, active sessions/devices, logins (24h), recent logins |
+| GET | `/api/admin/login-events` | `X-Admin-Token` | Recent login events across all users |
+
+**Staying signed in:** access tokens last ~15 minutes, refresh tokens
+~30 days and rotate on every use. The app stores both (Keystore-encrypted),
+silently refreshes on a 401 and retries, so one login survives app restarts
+for weeks. Every register / login / failed login / logout / token-reuse is
+recorded in `login_events` with time, IP, user-agent and device name;
+refresh-token families double as device sessions.
+
+**Admin overview (locked):** set `LINKORA_ADMIN_TOKEN` in the server `.env`
+(a long random value; never in the app or repo) to enable
+`GET /api/admin/overview` and `GET /api/admin/login-events` with an
+`X-Admin-Token` header — total users, how many devices are signed in, and
+who logged in when, from which device/IP. If the variable is unset, those
+endpoints return 404 as if they do not exist. Example:
+
+```bash
+curl -s https://api.example.com/api/admin/overview \
+  -H "X-Admin-Token: $LINKORA_ADMIN_TOKEN"
+```
 
 Guests should send a stable anonymous `X-Device-Id` header; it is used only
 for rate limiting and job ownership. Logged-in users get higher limits.
