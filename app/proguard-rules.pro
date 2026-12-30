@@ -1,19 +1,39 @@
-# Linkora release rules: R8 full mode, no broad keeps.
+# Linkora release rules: R8 full mode.
 -dontwarn okhttp3.**
 -dontwarn okio.**
-# youtubedl-android + Jackson mapper: reflection-based, keep intact.
+
+# Keep reflection/annotation metadata needed by Jackson & youtubedl-android
+# under R8 full mode.
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
+
+# youtubedl-android + FFmpeg + Jackson mapper
 -keep class com.yausername.** { *; }
+-keep class io.github.junkfood02.** { *; }
 -keep class com.fasterxml.jackson.** { *; }
 -dontwarn com.yausername.**
+-dontwarn io.github.junkfood02.**
 -dontwarn com.fasterxml.jackson.**
+
 # youtubedl-android transitive deps reached reflectively at init:
 # Apache Commons Compress ExtraFieldUtils instantiates ZipExtraField
 # implementations reflectively; R8 renaming/abstracting them makes
 # YoutubeDL.init() die with ExceptionInInitializerError on launch
-# (release only). XZ is used the same way for payload extraction.
--keep class org.apache.commons.compress.** { *; }
+# (release only). XZ and zip4j are used the same way for payload extraction.
+-keep class org.apache.commons.** { *; }
 -keep class org.tukaani.xz.** { *; }
+-keep class net.lingala.zip4j.** { *; }
 -keep class com.chaquo.python.** { *; }
--dontwarn org.apache.commons.compress.**
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
+-keepclassmembers class * {
+    @com.fasterxml.jackson.annotation.* <fields>;
+    @com.fasterxml.jackson.annotation.* <methods>;
+}
+-dontwarn org.apache.commons.**
 -dontwarn org.tukaani.xz.**
+-dontwarn net.lingala.zip4j.**
 -dontwarn com.chaquo.python.**
+-dontwarn java.beans.**
+-dontwarn javax.xml.**
+-dontwarn org.w3c.dom.**
