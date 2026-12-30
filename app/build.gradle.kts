@@ -12,8 +12,8 @@ android {
         applicationId = "app.linkora"
         minSdk = 24
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.2.0"
+        versionCode = 7
+        versionName = "1.2.1"
         // Google sign-in (optional): set GOOGLE_CLIENT_ID env var or
         // -PgoogleClientId=... to the OAuth *web* client ID (same value the
         // server uses as GOOGLE_CLIENT_ID). Empty = tapping the Google
@@ -22,8 +22,7 @@ android {
             ?: (findProperty("googleClientId") as String?)
             ?: "482400356131-n6vgckr07cl6dtqjp25ei8csudbtfg0u.apps.googleusercontent.com"
         buildConfigField("String", "GOOGLE_CLIENT_ID", "\"$googleClientId\"")
-        // Ship arm64-v8a only (95%+ of Android phones) to cut bundled
-        // Python/yt-dlp/FFmpeg APK size nearly in half.
+        // Only ship the ABIs real phones use -> smaller APK
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
