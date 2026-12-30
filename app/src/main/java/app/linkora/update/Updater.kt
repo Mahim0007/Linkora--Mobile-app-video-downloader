@@ -11,7 +11,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
@@ -31,40 +30,41 @@ data class UpdateInfo(
  * history/files/settings are kept because it is a normal Android upgrade.
  */
 object Updater {
-    private const val RELEASES_API =
-        "https://api.github.com/repos/Mahim0007/Linkora--Mobile-app-video-downloader/releases/latest"
+    private const val RELEASES_PAGE =
+        "https://github.com/Mahim0007/Linkora--Mobile-app-video-downloader/releases/latest"
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
+    /**
+     * Uses the releases/latest redirect instead of the GitHub API:
+     * the unauthenticated API is rate-limited (60/hr per IP) and was
+     * silently failing, so update popups never appeared.
+     */
     suspend fun check(): UpdateInfo? = withContext(Dispatchers.IO) {
         runCatching {
-            val req = Request.Builder().url(RELEASES_API)
-                .header("Accept", "application/vnd.github+json")
-                .build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext null
-                val j = JSONObject(resp.body?.string().orEmpty())
-                val tag = j.optString("tag_name").removePrefix("v")
-                if (tag.isEmpty() || !isNewer(tag, BuildConfig.VERSION_NAME)) {
-                    return@withContext null
-                }
-                val assets = j.optJSONArray("assets") ?: return@withContext null
-                for (i in 0 until assets.length()) {
-                    val a = assets.getJSONObject(i)
-                    if (a.optString("name").endsWith(".apk")) {
-                        return@withContext UpdateInfo(
-                            versionName = tag,
-                            notes = j.optString("body").take(500),
-                            apkUrl = a.optString("browser_download_url"),
-                            sizeBytes = a.optLong("size"),
-                        )
-                    }
-                }
-                null
+            val noRedirect = http.newBuilder().followRedirects(false).build()
+            val req = Request.Builder().url(RELEASES_PAGE).head().build()
+            val location = noRedirect.newCall(req).execute().use { resp ->
+                resp.header("Location")
+            } ?: return@withContext null
+            val tag = location.substringAfterLast("/tag/").removePrefix("v")
+            if (tag.isEmpty() || tag.contains("/") ||
+                !isNewer(tag, BuildConfig.VERSION_NAME)
+            ) {
+                return@withContext null
             }
+            UpdateInfo(
+                versionName = tag,
+                notes = "Linkora $tag is ready. Update inside the app; " +
+                    "your history and files stay.",
+                apkUrl = "https://github.com/Mahim0007/" +
+                    "Linkora--Mobile-app-video-downloader/releases/download/" +
+                    "v$tag/app-release.apk",
+                sizeBytes = 0,
+            )
         }.getOrNull()
     }
 
