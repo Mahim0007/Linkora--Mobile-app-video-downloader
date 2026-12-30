@@ -16,6 +16,9 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 
 /**
  * SnapTube-style on-device engine: bundled yt-dlp (Python) + FFmpeg via
@@ -32,6 +35,40 @@ object OnDevice {
     @Volatile private var initError: String? = null
     private val lock = Any()
 
+    // Resolve cache: repeat paste of the same link is instant.
+    // Formats' stream URLs expire after hours; 30 min TTL is safe
+    // because download re-resolves by format_id on the device.
+    private data class Cached(val at: Long, val result: ResolveResult)
+    private val cache = object : LinkedHashMap<String, Cached>(16, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Cached>) = size > 32
+    }
+    private fun cacheKey(url: String) = url.trim().substringBefore("&si=").substringBefore("?si=")
+
+    data class QuickPreview(val title: String, val author: String, val thumbnailUrl: String?)
+
+    /**
+     * ~200-500 ms title/thumbnail via YouTube oEmbed, shown while the
+     * full yt-dlp resolve (formats) runs. Null for non-YouTube/failure.
+     */
+    fun quickPreview(url: String): QuickPreview? {
+        if (Platform.fromUrl(url) != Platform.YOUTUBE) return null
+        return runCatching {
+            val encoded = URLEncoder.encode(url, "UTF-8")
+            val conn = URL("https://www.youtube.com/oembed?url=$encoded&format=json")
+                .openConnection() as HttpURLConnection
+            conn.connectTimeout = 4000; conn.readTimeout = 4000
+            conn.setRequestProperty("User-Agent", "Linkora")
+            if (conn.responseCode != 200) return null
+            val j = JSONObject(conn.inputStream.bufferedReader().readText())
+            QuickPreview(
+                title = j.optString("title"),
+                author = j.optString("author_name"),
+                thumbnailUrl = j.optString("thumbnail_url").ifBlank { null }
+                    ?: youtubeThumbnailUrl(url),
+            )
+        }.getOrNull()
+    }
+
     /** Lazy, thread-safe init. Call off the main thread. */
     fun ensureInit(context: Context): Boolean {
         if (ready) return true
@@ -44,7 +81,7 @@ object OnDevice {
                 initError = null
                 true
             } catch (e: Throwable) {
-                initError = "${e.javaClass.simpleName}: ${e.message ?: "engine init failed"}"
+                initError = e.message ?: "engine init failed"
                 false
             }
         }
@@ -69,17 +106,14 @@ object OnDevice {
         }
     }
 
-    private fun JSONObject.str(key: String, fallback: String = ""): String =
-        if (isNull(key)) fallback else optString(key, fallback)
-
     private fun execJson(context: Context, request: YoutubeDLRequest): JSONObject {
         if (!ensureInit(context)) {
             throw IOException("Download engine could not start on this phone. ${initError ?: ""}")
         }
         val response = try {
             YoutubeDL.getInstance().execute(request)
-        } catch (e: Throwable) {
-            throw IOException(cleanError(e.message ?: e.javaClass.simpleName))
+        } catch (e: Exception) {
+            throw IOException(cleanError(e.message))
         }
         val out = response.out?.trim().orEmpty()
         val start = out.indexOf('{')
@@ -104,16 +138,40 @@ object OnDevice {
     }
 
     fun resolve(context: Context, url: String): ResolveResult {
+        synchronized(cache) {
+            cache[cacheKey(url)]?.let {
+                if (System.currentTimeMillis() - it.at < 30 * 60 * 1000) return it.result
+            }
+        }
+        val result = resolveUncached(context, url)
+        if (result !is ResolveResult.Error) {
+            synchronized(cache) { cache[cacheKey(url)] = Cached(System.currentTimeMillis(), result) }
+        }
+        return result
+    }
+
+    private fun resolveUncached(context: Context, url: String): ResolveResult {
         val platform = Platform.fromUrl(url)
-        // A single YouTube watch URL carrying list= (e.g. from a Mix) stays a
-        // single video; bare playlist URLs or /playlist paths are playlists.
-        val playlistLike = "/playlist" in url ||
-            ("list=" in url && "v=" !in url) ||
-            ("facebook.com/watch" in url && "v=" !in url)
+        val playlistLike = "list=" in url || "/playlist" in url ||
+            "facebook.com/watch" in url && "v=" !in url
         val request = YoutubeDLRequest(url).apply {
             addOption("--dump-single-json")
             addOption("--no-warnings")
-            if (playlistLike) addOption("--flat-playlist") else addOption("--no-playlist")
+            // Fast resolve: don't probe every format URL, fail fast on
+            // a dead socket instead of hanging, no subtitle/comment work.
+            // (player_client overrides were measured and REJECTED:
+            // android/ios/tv clients drop most formats or error out.)
+            addOption("--no-check-formats")
+            addOption("--socket-timeout", "10")
+            addOption("--retries", "1")
+            addOption("--extractor-retries", "1")
+            addOption("--no-write-subs")
+            addOption("--no-write-auto-subs")
+            addOption("--no-write-comments")
+            if (playlistLike) {
+                addOption("--flat-playlist")
+                addOption("--playlist-end", "50")
+            } else addOption("--no-playlist")
         }
         val json = try {
             execJson(context, request)
@@ -124,36 +182,27 @@ object OnDevice {
             ) ResolveResult.Kind.PRIVATE else ResolveResult.Kind.UNKNOWN
             return ResolveResult.Error(kind, e.message ?: "Could not read this link.")
         }
-        if (json.str("_type") == "playlist" || json.has("entries")) {
+        if (json.optString("_type") == "playlist" || json.has("entries")) {
             val items = mutableListOf<PlaylistItem>()
             val entries = json.optJSONArray("entries")
             if (entries != null) for (i in 0 until entries.length()) {
                 val e = entries.optJSONObject(i) ?: continue
-                val rawUrl = e.str("webpage_url").ifEmpty { e.str("url") }
-                val id = e.str("id")
-                val itemUrl = when {
-                    rawUrl.startsWith("http://") || rawUrl.startsWith("https://") -> rawUrl
-                    platform == Platform.YOUTUBE && id.isNotEmpty() ->
-                        "https://www.youtube.com/watch?v=$id"
-                    platform == Platform.YOUTUBE && rawUrl.isNotEmpty() ->
-                        "https://www.youtube.com/watch?v=$rawUrl"
-                    else -> rawUrl
-                }
+                val itemUrl = e.optString("url").ifEmpty { e.optString("webpage_url") }
                 if (itemUrl.isEmpty()) continue
                 items += PlaylistItem(
-                    title = e.str("title", "Untitled").ifEmpty { "Untitled" },
+                    title = e.optString("title", "Untitled"),
                     url = itemUrl,
                     durationSec = e.optDouble("duration", 0.0).toLong(),
                     thumbnailUrl = thumbOf(e) ?: youtubeThumbnailUrl(itemUrl),
-                    uploader = e.str("uploader").ifEmpty { e.str("channel") },
+                    uploader = e.optString("uploader").ifEmpty { e.optString("channel") },
                 )
                 if (items.size >= 50) break
             }
             if (items.isNotEmpty()) {
                 return ResolveResult.Playlist(
                     PlaylistInfo(
-                        title = json.str("title", "Playlist").ifEmpty { "Playlist" },
-                        uploader = json.str("uploader").ifEmpty { json.str("channel") },
+                        title = json.optString("title", "Playlist"),
+                        uploader = json.optString("uploader"),
                         platform = platform,
                         items = items,
                     )
@@ -164,12 +213,12 @@ object OnDevice {
     }
 
     private fun thumbOf(json: JSONObject): String? {
-        json.str("thumbnail").ifBlank { null }?.let { return it }
+        json.optString("thumbnail").ifBlank { null }?.let { return it }
         val thumbs = json.optJSONArray("thumbnails") ?: return null
         var best: String? = null
         for (i in 0 until thumbs.length()) {
             val t = thumbs.optJSONObject(i) ?: continue
-            val u = t.str("url")
+            val u = t.optString("url")
             if (u.isNotEmpty()) best = u
         }
         return best
@@ -187,17 +236,17 @@ object OnDevice {
         val raws = mutableListOf<Raw>()
         if (raw != null) for (i in 0 until raw.length()) {
             val f = raw.optJSONObject(i) ?: continue
-            val id = f.str("format_id")
+            val id = f.optString("format_id")
             if (id.isEmpty()) continue
             val size = f.optLong("filesize", 0).takeIf { it > 0 }
                 ?: f.optLong("filesize_approx", 0)
             raws += Raw(
                 id = id,
-                ext = f.str("ext", "mp4").ifEmpty { "mp4" },
+                ext = f.optString("ext", "mp4"),
                 height = f.optInt("height", 0),
                 fps = f.optDouble("fps", 0.0),
-                vcodec = f.str("vcodec", "none").ifEmpty { "none" },
-                acodec = f.str("acodec", "none").ifEmpty { "none" },
+                vcodec = f.optString("vcodec", "none"),
+                acodec = f.optString("acodec", "none"),
                 size = size,
                 abr = f.optDouble("abr", 0.0),
             )
@@ -251,20 +300,18 @@ object OnDevice {
                 recommended = true,
             )
         }
-        // Audio: MP3 extraction via FFmpeg + native M4A option.
+        // Audio: MP3 extraction via FFmpeg at fixed bitrates (SnapTube-style).
         fun mp3Size(kbps: Int) = if (duration > 0) duration * kbps * 1000 / 8 else 0L
         formats += FormatOption("mp3-320", MediaKind.AUDIO, "MP3 · 320 kbps",
             "Studio audio · Recommended", mp3Size(320), "mp3", recommended = true)
-        formats += FormatOption("m4a-best", MediaKind.AUDIO, "M4A · Original audio",
-            "Native audio", bestAudioSize, "m4a")
         formats += FormatOption("mp3-128", MediaKind.AUDIO, "MP3 · 128 kbps",
             "Small file", mp3Size(128), "mp3")
 
         return ResolvedMedia(
             url = url,
             platform = platform,
-            title = json.str("title", "Untitled").ifEmpty { "Untitled" },
-            author = json.str("uploader").ifEmpty { json.str("channel") }
+            title = json.optString("title", "Untitled"),
+            author = json.optString("uploader").ifEmpty { json.optString("channel") }
                 .ifEmpty { platform.label },
             durationSec = duration,
             thumbnailUrl = thumbOf(json) ?: youtubeThumbnailUrl(url),
@@ -277,27 +324,25 @@ object OnDevice {
             addOption("--dump-single-json")
             addOption("--flat-playlist")
             addOption("--no-warnings")
+            addOption("--socket-timeout", "10")
+            addOption("--retries", "1")
         }
         val json = execJson(context, request)
         val items = mutableListOf<SearchItem>()
         val entries = json.optJSONArray("entries") ?: return items
         for (i in 0 until entries.length()) {
             val e = entries.optJSONObject(i) ?: continue
-            val id = e.str("id")
-            val rawUrl = e.str("webpage_url").ifEmpty { e.str("url") }
-            val itemUrl = when {
-                rawUrl.startsWith("http://") || rawUrl.startsWith("https://") -> rawUrl
-                id.isNotEmpty() -> "https://www.youtube.com/watch?v=$id"
-                rawUrl.isNotEmpty() -> "https://www.youtube.com/watch?v=$rawUrl"
-                else -> ""
+            val id = e.optString("id")
+            val itemUrl = e.optString("url").ifEmpty {
+                if (id.isNotEmpty()) "https://www.youtube.com/watch?v=$id" else ""
             }
             if (itemUrl.isEmpty()) continue
             items += SearchItem(
-                title = e.str("title", "Untitled").ifEmpty { "Untitled" },
+                title = e.optString("title", "Untitled"),
                 url = itemUrl,
                 durationSec = e.optDouble("duration", 0.0).toLong(),
                 thumbnailUrl = thumbOf(e) ?: youtubeThumbnailUrl(itemUrl),
-                uploader = e.str("uploader").ifEmpty { e.str("channel") },
+                uploader = e.optString("uploader").ifEmpty { e.optString("channel") },
             )
         }
         return items
@@ -329,15 +374,11 @@ object OnDevice {
             addOption("--continue")
             addOption("-o", File(dir, "$baseName.%(ext)s").absolutePath)
             if (kind == MediaKind.AUDIO) {
-                if (formatId == "m4a-best" || formatId == "audio-m4a-best") {
-                    addOption("-f", "bestaudio[ext=m4a]/bestaudio")
-                } else {
-                    val kbps = if (formatId == "mp3-128" || formatId == "audio-mp3-128") "128" else "320"
-                    addOption("-f", "bestaudio/best")
-                    addOption("--extract-audio")
-                    addOption("--audio-format", "mp3")
-                    addOption("--audio-quality", "${kbps}K")
-                }
+                val kbps = if (formatId == "mp3-128") "128" else "320"
+                addOption("-f", "bestaudio/best")
+                addOption("--extract-audio")
+                addOption("--audio-format", "mp3")
+                addOption("--audio-quality", "${kbps}K")
             } else {
                 val selector = when {
                     formatId.isEmpty() || formatId == "best" ->
@@ -353,8 +394,8 @@ object OnDevice {
             YoutubeDL.getInstance().execute(request, processId(itemId)) { progress, _, _ ->
                 onProgress(progress.coerceIn(0f, 100f))
             }
-        } catch (e: Throwable) {
-            throw IOException(cleanError(e.message ?: e.javaClass.simpleName))
+        } catch (e: Exception) {
+            throw IOException(cleanError(e.message))
         }
         val produced = dir.listFiles()
             ?.filter { it.isFile && it.name.startsWith("$baseName.") &&
