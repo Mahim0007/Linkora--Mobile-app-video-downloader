@@ -372,6 +372,12 @@ object OnDevice {
             addOption("--no-warnings")
             addOption("--newline")
             addOption("--continue")
+            // Never hang forever on a dead socket: fail/retry instead
+            // of a download stuck at one percent indefinitely.
+            addOption("--socket-timeout", "30")
+            addOption("--retries", "10")
+            addOption("--fragment-retries", "10")
+            addOption("--retry-sleep", "2")
             addOption("-o", File(dir, "$baseName.%(ext)s").absolutePath)
             if (kind == MediaKind.AUDIO) {
                 val kbps = if (formatId == "mp3-128") "128" else "320"
@@ -384,7 +390,10 @@ object OnDevice {
                     formatId.isEmpty() || formatId == "best" ->
                         "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
                     else ->
-                        "$formatId+bestaudio[ext=m4a]/$formatId+bestaudio/$formatId/best"
+                        // No /best fallback: silently downloading a
+                        // different (1080p) format than the user picked
+                        // is worse than a clear error.
+                        "$formatId+bestaudio[ext=m4a]/$formatId+bestaudio/$formatId"
                 }
                 addOption("-f", selector)
                 addOption("--merge-output-format", "mp4")
