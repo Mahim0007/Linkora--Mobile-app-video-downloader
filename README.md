@@ -6,13 +6,15 @@
 
 **YouTube · Instagram · Facebook · X · Reddit**
 
-Copy a link, open Linkora — resolutions and MP3 options appear instantly.
+Copy a link, open Linkora — thumbnail and title appear in about a second, resolutions and MP3 options right after.
+Downloads run **on-device** (bundled yt-dlp + FFmpeg engine, SnapTube-style) — no server needed.
 No account needed. History and files stay on your phone.
 
 [![Android Build](https://github.com/Mahim0007/Linkora--Mobile-app-video-downloader/actions/workflows/android.yml/badge.svg)](https://github.com/Mahim0007/Linkora--Mobile-app-video-downloader/actions/workflows/android.yml)
 ![Platform](https://img.shields.io/badge/platform-Android-3DDC84?logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white)
-![APK size](https://img.shields.io/badge/release%20APK-2.3%20MB-E1306C)
+![APK size](https://img.shields.io/badge/release%20APK-~55%20MB-E1306C)
+![Min Android](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?logo=android&logoColor=white)
 ![Min RAM](https://img.shields.io/badge/runs%20on-2%20GB%20RAM-101012)
 
 </div>
@@ -29,13 +31,25 @@ No account needed. History and files stay on your phone.
 | 🧵 **Crash-proof queue** | Queue 20–30 downloads: bounded parallelism (1 on low-RAM phones, 2 otherwise), streaming to disk, pause/resume, survives app restart |
 | 🗂️ **On-device history** | Every download saved on the phone — offline play, search, filters, share/rename/delete. Works in guest mode. |
 | 🎧 **Studio players** | Offline video player + audio player with waveform, speed control, repeat. Audio plays in the **background** (Media3 session: notification + lock-screen/headset play-pause-next-previous over your downloaded songs) |
-| 🔎 **Search** | In-app **YouTube** search (server-side) — tap a result for the usual format sheet. Needs the Linkora server; other platforms are link-paste only |
-| 📃 **Playlists** | Paste a playlist link → pick items with checkboxes (select all/none) → queue as best video (up to 1080p) or MP3 320. Server caps the list (20 guest / 50 signed-in) |
+| ⚡ **Instant preview** | Paste a link → thumbnail + title in ~1 second while formats load in the background; repeat links resolve instantly from cache |
+| 🔎 **Search** | In-app **YouTube** search runs on-device — tap a result for the usual format sheet. Other platforms are link-paste only |
+| 📃 **Playlists** | Paste a playlist link → pick items with checkboxes (select all/none) → queue as best video (up to 1080p) or MP3 320. Resolved on-device, up to 50 items |
 | 🔐 **Account recovery** | Forgot/reset password, email verification, change password (logs out other devices), delete account — all in-app. Reset/verification codes are emailed, so the server needs SMTP configured (below) |
 | 💥 **Crash reports** | No third-party SDK: a crash is stored on-device (app/Android version, device model, stack trace — no personal data) and uploaded to your own server on next launch |
 | 🌗 **Two themes** | Studio Graphite (dark) + Warm Paper (light), 21 screens each from the Figma design system |
 | 🔄 **In-app updates** | New GitHub Release → "Update available" popup inside the app → downloads and installs over the existing app, keeping history and files |
-| 🪶 **Low-end friendly** | Release APK **2.3 MB**, heavy extraction/conversion on the server, bounded thumbnail cache, lazy lists, R8 shrinking |
+| 🪶 **Low-end friendly** | Runs smoothly on **2 GB RAM** phones: bounded thumbnail cache, lazy lists, R8 shrinking, 1 parallel download on low-RAM devices. Release APK **~55 MB** (arm64-v8a only — the on-device yt-dlp + FFmpeg engine is bundled inside) |
+| 🎨 **Figma-exact design** | Every screen matches the Figma design file (dark + light, extractors, players, auth, settings, error states) with Instrument Sans + JetBrains Mono |
+| 🧪 **Emulator-tested** | Every build is launch-tested on a real Android emulator in CI before release — a crashing build never ships |
+
+## 📋 Requirements
+
+| | Minimum |
+|---|---|
+| 📱 **Android version** | **Android 7.0 (Nougat, API 24)** or newer — Android 7 through 15+ |
+| 🧠 **Processor** | **64-bit ARM (arm64-v8a)** — virtually every phone since ~2016. Very old 32-bit-only phones are not supported |
+| 🪶 **RAM** | **2 GB** minimum (4 GB recommended for the full experience) |
+| 💾 **Storage** | **~55 MB** APK download + room for your downloaded files |
 
 ## 📱 Screens
 
@@ -49,11 +63,10 @@ About/Privacy/Terms · Error / empty / loading states
 
 ```text
 Android app (Kotlin + Jetpack Compose)
-  → Cloudflare (WAF / DDoS / HTTPS)
-  → API server (FastAPI, stateless)
-  → Redis queue/cache → workers (yt-dlp + FFmpeg)
-  → object storage + CDN signed links
+  → on-device engine (bundled yt-dlp + FFmpeg) — resolve + download on the phone
   → phone Downloads folder + on-device history
+  → optional server (FastAPI) — only for accounts, Google sign-in,
+    admin dashboard and login history
 ```
 
 **Design target:** 100,000 concurrent users without crashing — queue +
@@ -90,11 +103,11 @@ bash gradlew :app:assembleRelease
 # APK: app/build/outputs/apk/release/
 ```
 
-Backend: see [`server/README.md`](server/README.md). Until a server URL is
-set in the app (Settings → Server), the app runs in demo mode with sample
-formats so the full UI / queue / history flow can be tested. Search,
-playlists, accounts, password reset and crash-report upload need the
-real server and say so in-app when it isn't configured.
+Backend: see [`server/README.md`](server/README.md). The app downloads
+fully on-device with no server configured. Setting a server URL
+(Settings → Server) enables accounts, Google sign-in, password reset,
+crash-report upload and the admin dashboard; those features say so
+in-app when no server is configured.
 
 ## 🔑 Optional setup (Google sign-in, email, push)
 
