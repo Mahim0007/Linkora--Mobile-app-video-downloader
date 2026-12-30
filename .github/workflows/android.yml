@@ -17,6 +17,7 @@ jobs:
           java-version: '17'
       - name: Build APKs
         run: |
+          curl -fsSL -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v8.7.0/gradle/wrapper/gradle-wrapper.jar
           bash gradlew :app:assembleDebug :app:assembleRelease --no-daemon 2>&1 | tee build.log
           exit ${PIPESTATUS[0]}
       - name: Upload APKs and log
