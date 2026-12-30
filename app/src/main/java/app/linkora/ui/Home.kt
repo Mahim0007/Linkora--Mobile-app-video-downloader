@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -517,7 +518,13 @@ fun FormatSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.surface,
     ) {
+        // Scrollable list + sticky Download button: with many formats
+        // (4K..144p + MP3) the button used to fall off the bottom of
+        // the sheet with no way to reach it.
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+        LazyColumn(Modifier.heightIn(max = 520.dp)) {
+        item {
+        Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Thumb(media.thumbnailUrl ?: youtubeThumbnailUrl(media.url), MediaKind.VIDEO, Modifier.size(64.dp, 44.dp), corner = 10)
                 Spacer(Modifier.width(12.dp))
@@ -585,6 +592,9 @@ fun FormatSheet(
                         fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
                 }
             }
+            }
+        }
+        }
             Spacer(Modifier.height(14.dp))
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.raised)
