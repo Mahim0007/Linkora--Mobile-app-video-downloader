@@ -40,6 +40,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -75,6 +76,7 @@ import app.linkora.net.MeInfo
 import kotlinx.coroutines.launch
 import app.linkora.data.formatBytes
 import app.linkora.theme.LocalLinkoraColors
+import app.linkora.theme.MonoFont
 import app.linkora.theme.ThemeMode
 
 @Composable
@@ -94,8 +96,6 @@ fun AuthScreen(
     },
     /** BuildConfig.GOOGLE_CLIENT_ID; empty = Google sign-in not set up. */
     googleClientId: String = "",
-    hasServer: Boolean = true,
-    onClearError: () -> Unit = {},
     /** Exchange a Google ID token for a Linkora session; returns email. */
     onGoogleLogin: suspend (String) -> Result<String> = {
         Result.failure(IllegalStateException(
@@ -134,11 +134,6 @@ fun AuthScreen(
 
     fun signInWithGoogle() {
         if (googleBusy || busy) return
-        if (!hasServer) {
-            googleError = "Google sign-in needs the Linkora server. " +
-                "Set it in Settings → Server, or continue as guest."
-            return
-        }
         if (googleClientId.isBlank()) {
             // Honest state: no OAuth client ID baked into this build yet
             // (see README "Google sign-in"). Never fake a success.
@@ -227,12 +222,7 @@ fun AuthScreen(
                     Box(
                         Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(12.dp))
                             .background(if (sel) c.surface else Color.Transparent)
-                            .clickable {
-                                create = isCreate
-                                googleError = null
-                                notice = null
-                                onClearError()
-                            },
+                            .clickable { create = isCreate },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(label, fontWeight = FontWeight.Bold, fontSize = 14.5.sp,
@@ -816,6 +806,7 @@ fun SettingsScreen(
     var clipboard by remember { mutableStateOf(prefs.clipboardDetect) }
     var notify by remember { mutableStateOf(prefs.notifyComplete) }
     var wifiOnly by remember { mutableStateOf(prefs.wifiOnly) }
+    var queueAlerts by remember { mutableStateOf(prefs.queueAlerts) }
     var quality by remember { mutableStateOf(prefs.defaultQuality) }
     var audio by remember { mutableStateOf(prefs.defaultAudio) }
     var server by remember { mutableStateOf(prefs.serverUrl) }
@@ -826,11 +817,20 @@ fun SettingsScreen(
     ) {
         item {
             Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = c.ink,
-                    modifier = Modifier.size(26.dp).clickable { onBack() })
-                Spacer(Modifier.width(14.dp))
-                Text("Settings", color = c.ink, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            Box(Modifier.fillMaxWidth()) {
+                Box(
+                    Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.border, RoundedCornerShape(14.dp))
+                        .clickable { onBack() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = c.ink,
+                        modifier = Modifier.size(22.dp))
+                }
+                Text("Settings", color = c.ink, fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.Center))
             }
             Spacer(Modifier.height(8.dp))
             Text("Downloads & clipboard", color = c.secondaryInk, fontWeight = FontWeight.Bold,
@@ -858,8 +858,8 @@ fun SettingsScreen(
                     }
                     prefs.defaultAudio = audio
                 }
-                CycleRow("Download folder", "Linkora's folder on this phone · tap for path",
-                    "Linkora") { showFolderPath = true }
+                CycleRow("Download folder", "On-device save path",
+                    "/Downloads/Linkora") { showFolderPath = true }
                 MenuRow(Icons.Filled.Storage, "Storage & cache",
                     "Downloads size, clear cache or history") { onOpenStorage() }
             }
@@ -868,6 +868,14 @@ fun SettingsScreen(
             Text("Appearance", color = c.secondaryInk, fontWeight = FontWeight.Bold,
                 fontSize = 13.5.sp)
             Spacer(Modifier.height(8.dp))
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(c.surface)
+                    .border(1.dp, c.border, RoundedCornerShape(22.dp))
+                    .padding(16.dp),
+            ) {
+            Text("App theme", color = c.ink, fontWeight = FontWeight.SemiBold,
+                fontSize = 15.5.sp)
+            Spacer(Modifier.height(12.dp))
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.raised)
                     .padding(5.dp),
@@ -888,6 +896,7 @@ fun SettingsScreen(
                     }
                 }
             }
+            }
         }
         item {
             Text("Notifications", color = c.secondaryInk, fontWeight = FontWeight.Bold,
@@ -899,6 +908,10 @@ fun SettingsScreen(
             ) {
                 SwitchRow("Download complete", "Notify when video or audio finishes", notify) {
                     notify = it; prefs.notifyComplete = it
+                }
+                SwitchRow("Background queue alerts",
+                    "Show progress bar in system shade", queueAlerts) {
+                    queueAlerts = it; prefs.queueAlerts = it
                 }
                 SwitchRow("Wi-Fi only downloads", "Pause large files on cellular data", wifiOnly) {
                     wifiOnly = it; prefs.wifiOnly = it
@@ -931,27 +944,9 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
             )
-            Spacer(Modifier.height(6.dp))
-            val trimmedServer = server.trim()
-            Text(
-                when {
-                    trimmedServer.isEmpty() ->
-                        "On-device mode active (yt-dlp + FFmpeg on this phone). Set an HTTPS server URL only for accounts."
-                    trimmedServer.startsWith("https://") ->
-                        "Connected to HTTPS server."
-                    else ->
-                        "Server URL must start with https:// — staying in on-device mode until valid."
-                },
-                color = when {
-                    trimmedServer.startsWith("https://") -> c.success
-                    trimmedServer.isNotEmpty() -> c.accent
-                    else -> c.mutedInk
-                },
-                fontSize = 12.5.sp,
-            )
             Spacer(Modifier.height(10.dp))
             Text(
-                "Linkora v${app.linkora.BuildConfig.VERSION_NAME} · Studio Edition · History and files stay on this phone.",
+                "Linkora v1.0 · Studio Edition · History and files stay on this phone.",
                 color = c.mutedInk, fontSize = 12.5.sp,
             )
             Spacer(Modifier.height(28.dp))
@@ -997,7 +992,14 @@ private fun SwitchRow(title: String, subtitle: String, checked: Boolean,
             Text(title, color = c.ink, fontWeight = FontWeight.SemiBold, fontSize = 15.5.sp)
             Text(subtitle, color = c.secondaryInk, fontSize = 12.5.sp)
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(
+            checked = checked, onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = c.success,
+                checkedBorderColor = c.success,
+            ),
+        )
     }
 }
 
@@ -1013,7 +1015,7 @@ private fun CycleRow(title: String, subtitle: String, value: String, onClick: ()
             Text(title, color = c.ink, fontWeight = FontWeight.SemiBold, fontSize = 15.5.sp)
             Text(subtitle, color = c.secondaryInk, fontSize = 12.5.sp)
         }
-        Text(value, color = c.secondaryInk, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        Text(value, color = c.secondaryInk, fontWeight = FontWeight.Bold, fontSize = 13.sp, fontFamily = MonoFont)
     }
 }
 
@@ -1146,16 +1148,10 @@ private fun DevicesAndActivity(
 
 private fun loginEventLabel(event: String): String = when (event) {
     "login" -> "Signed in"
-    "google_login" -> "Signed in with Google"
     "register" -> "Account created"
     "login_failed" -> "Failed sign-in"
     "logout" -> "Signed out"
     "refresh_reuse" -> "Session blocked (token reuse)"
-    "password_reset_requested" -> "Password reset requested"
-    "password_reset" -> "Password reset"
-    "password_changed" -> "Password changed"
-    "password_change_failed" -> "Password change failed"
-    "email_verified" -> "Email verified"
     else -> event
 }
 
