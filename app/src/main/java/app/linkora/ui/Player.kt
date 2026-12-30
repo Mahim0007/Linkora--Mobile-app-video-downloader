@@ -8,6 +8,10 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import android.view.ViewGroup
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
@@ -250,6 +254,7 @@ private fun PlayerContent(
     var repeat by remember { mutableStateOf(false) }
     var soundOn by remember { mutableStateOf(true) }
     var fullscreen by remember { mutableStateOf(false) }
+    var showFsControls by remember { mutableStateOf(true) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repeatNow by rememberUpdatedState(repeat)
@@ -313,6 +318,137 @@ private fun PlayerContent(
         }
     }
 
+    // Proper fullscreen: landscape lock + immersive system bars,
+    // restored on exit or when leaving the screen.
+    val activity = context as? Activity
+    DisposableEffect(fullscreen) {
+        if (fullscreen && activity != null) {
+            activity.requestedOrientation =
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            val controller = WindowCompat.getInsetsController(
+                activity.window, activity.window.decorView)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            onDispose {
+                activity.requestedOrientation =
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        } else {
+            onDispose { }
+        }
+    }
+    // Back exits fullscreen first instead of leaving the player.
+    BackHandler(enabled = fullscreen) { fullscreen = false }
+    // Auto-hide fullscreen controls after a few seconds.
+    LaunchedEffect(fullscreen, showFsControls, playing) {
+        if (fullscreen && showFsControls && playing) {
+            delay(3500)
+            showFsControls = false
+        }
+    }
+
+    if (fullscreen && item.kind == MediaKind.VIDEO) {
+        Box(
+            Modifier.fillMaxSize().background(Color.Black)
+                .clickable { showFsControls = !showFsControls },
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        this.player = player
+                        useController = false
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                    }
+                },
+                update = { it.player = player },
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (showFsControls) {
+                // Top bar: title + exit
+                Row(
+                    Modifier.fillMaxWidth().align(Alignment.TopStart)
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(item.title, color = Color.White, fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f))
+                    Icon(Icons.Filled.FullscreenExit, "Exit fullscreen",
+                        tint = Color.White,
+                        modifier = Modifier.size(28.dp)
+                            .clickable { fullscreen = false })
+                }
+                // Center play/pause
+                Box(
+                    Modifier.align(Alignment.Center).size(72.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .clickable { if (playing) player?.pause() else player?.play() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = "Play or pause", tint = Color.White,
+                        modifier = Modifier.size(40.dp),
+                    )
+                }
+                // Bottom: seek + times + exit
+                Column(
+                    Modifier.fillMaxWidth().align(Alignment.BottomStart)
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    Slider(
+                        value = if (duration > 0) position.toFloat() / duration else 0f,
+                        onValueChange = { frac ->
+                            if (duration > 0) {
+                                player?.seekTo((frac * duration).toLong())
+                                position = (frac * duration).toLong()
+                            }
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = c.accent, activeTrackColor = c.accent,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.35f),
+                        ),
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "${paddedTime(position / 1000)} / ${paddedTime(duration / 1000)}",
+                            color = Color.White, fontSize = 13.sp,
+                        )
+                        Text("-10", color = Color.White, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable {
+                                val t = (position - 10_000L).coerceAtLeast(0L)
+                                player?.seekTo(t); position = t
+                            }.padding(horizontal = 10.dp, vertical = 6.dp))
+                        Text("+10", color = Color.White, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable {
+                                val t = (position + 10_000L)
+                                    .coerceAtMost(maxOf(duration, 0L))
+                                player?.seekTo(t); position = t
+                            }.padding(horizontal = 10.dp, vertical = 6.dp))
+                        Icon(Icons.Filled.FullscreenExit, "Exit fullscreen",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                                .clickable { fullscreen = false })
+                    }
+                }
+            }
+        }
+        return
+    }
+
     Column(
         Modifier.fillMaxSize().background(c.canvas)
             .verticalScroll(rememberScrollState())
@@ -350,6 +486,7 @@ private fun PlayerContent(
                     }
                 },
                 modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                    .clickable { if (playing) player?.pause() else player?.play() }
                     .clip(RoundedCornerShape(20.dp)).background(Color.Black),
             )
         } else {
@@ -551,10 +688,8 @@ private fun PlayerContent(
                     Modifier.weight(1.4f).clip(RoundedCornerShape(12.dp))
                         .background(c.raised)
                         .clickable {
+                            showFsControls = true
                             fullscreen = !fullscreen
-                            (context as? Activity)?.requestedOrientation =
-                                if (fullscreen) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                         }
                         .padding(vertical = 11.dp),
                     horizontalArrangement = Arrangement.Center,
