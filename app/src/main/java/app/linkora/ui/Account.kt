@@ -1,6 +1,5 @@
 package app.linkora.ui
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -51,16 +49,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -68,20 +61,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.credentials.CredentialManager
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.GetCredentialException
-import androidx.credentials.exceptions.NoCredentialException
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
-import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import app.linkora.BuildConfig
 import app.linkora.data.Prefs
 import app.linkora.net.AccountActivity
 import app.linkora.net.ForgotResult
 import app.linkora.net.MeInfo
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -91,35 +75,6 @@ import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.MonoFont
 import app.linkora.theme.ThemeMode
 
-
-/** Official-style multicolor Google "G", drawn in Canvas (no binary
- *  asset needed): red top, yellow left, green bottom, blue right + bar. */
-@Composable
-fun GoogleGLogo(modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val stroke = size.minDimension * 0.21f
-        val inset = stroke / 2f
-        val arcSize = Size(size.width - stroke, size.height - stroke)
-        val topLeft = Offset(inset, inset)
-        fun segment(color: Color, start: Float, sweep: Float) {
-            drawArc(
-                color = color, startAngle = start, sweepAngle = sweep,
-                useCenter = false, topLeft = topLeft, size = arcSize,
-                style = Stroke(width = stroke, cap = StrokeCap.Butt),
-            )
-        }
-        segment(Color(0xFFEA4335), 205f, 105f)   // red, top
-        segment(Color(0xFFFBBC05), 140f, 62f)    // yellow, left
-        segment(Color(0xFF34A853), 55f, 82f)     // green, bottom
-        segment(Color(0xFF4285F4), -52f, 104f)   // blue, right
-        // Blue horizontal bar of the G.
-        drawRect(
-            color = Color(0xFF4285F4),
-            topLeft = Offset(size.width * 0.52f, size.height / 2f - stroke / 2f),
-            size = Size(size.width * 0.48f, stroke),
-        )
-    }
-}
 
 @Composable
 fun AuthScreen(
@@ -136,15 +91,6 @@ fun AuthScreen(
         Result.failure(IllegalStateException(
             "Password reset needs the Linkora server."))
     },
-    /** BuildConfig.GOOGLE_CLIENT_ID; empty = Google sign-in not set up. */
-    googleClientId: String = "",
-    /** Exchange a Google ID token for a Linkora session; returns email. */
-    onGoogleLogin: suspend (String) -> Result<String> = {
-        Result.failure(IllegalStateException(
-            "Google account verified, but the Linkora account server " +
-            "isn't live yet. Guest downloading works fully."))
-    },
-    onGoogleSignedIn: (String) -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
     var create by remember { mutableStateOf(false) }
@@ -156,10 +102,6 @@ fun AuthScreen(
     var confirmPassword by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var showConfirmPassword by remember { mutableStateOf(false) }
-    var googleBusy by remember { mutableStateOf(false) }
-    var googleError by remember { mutableStateOf<String?>(null) }
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     // Create-account validation: emails must match (trimmed,
     // case-insensitive), passwords must match and be >= 10 chars.
@@ -173,73 +115,6 @@ fun AuthScreen(
             password.length >= 10 && passwordsMatch
     } else {
         email.trim().contains("@") && password.length >= 10
-    }
-
-    fun signInWithGoogle() {
-        if (googleBusy || busy) return
-        if (googleClientId.isBlank()) {
-            // Honest state: no OAuth client ID baked into this build yet
-            // (see README "Google sign-in"). Never fake a success.
-            googleError = "Google sign-in isn't set up yet. " +
-                "It needs a Google OAuth client ID — see the project README."
-            return
-        }
-        googleError = null
-        googleBusy = true
-        scope.launch {
-            try {
-                val option = GetGoogleIdOption.Builder()
-                    .setFilterByAuthorizedAccounts(false)
-                    .setServerClientId(googleClientId)
-                    .setAutoSelectEnabled(false)
-                    .build()
-                val request = GetCredentialRequest.Builder()
-                    .addCredentialOption(option)
-                    .build()
-                // Credential Manager needs an Activity context; unwrap
-                // any ContextWrapper Compose may hand us.
-                var activityContext: android.content.Context = context
-                while (activityContext is android.content.ContextWrapper &&
-                    activityContext !is android.app.Activity) {
-                    activityContext = activityContext.baseContext
-                }
-                val response = CredentialManager.create(activityContext)
-                    .getCredential(activityContext, request)
-                val credential = response.credential
-                if (credential.type !=
-                    GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                    googleError = "Google sign-in failed. Try again."
-                    return@launch
-                }
-                val idToken = GoogleIdTokenCredential
-                    .createFrom(credential.data).idToken
-                onGoogleLogin(idToken)
-                    .onSuccess { mail -> onGoogleSignedIn(mail) }
-                    .onFailure {
-                        googleError = it.message
-                            ?: "Google sign-in failed. Try again."
-                    }
-            } catch (e: GetCredentialCancellationException) {
-                googleError = "Google sign-in cancelled."
-            } catch (e: NoCredentialException) {
-                googleError = "No Google account found on this device. " +
-                    "Add one in Android Settings, then try again."
-            } catch (e: GoogleIdTokenParsingException) {
-                googleError = "Google sign-in failed. Try again."
-            } catch (e: GetCredentialException) {
-                googleError = "Google sign-in isn't available on this " +
-                    "device right now. Try email sign-in instead."
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Never crash on an unexpected Credential Manager /
-                // Play services failure.
-                googleError = "Google sign-in failed. Try again, or " +
-                    "continue as guest."
-            } finally {
-                googleBusy = false
-            }
-        }
     }
 
     LazyColumn(
@@ -394,7 +269,7 @@ fun AuthScreen(
             } else {
                 PrimaryButton(
                     text = if (create) "Create account" else "Sign in",
-                    enabled = formValid && !googleBusy,
+                    enabled = formValid,
                 ) { onAuth(create, email.trim(), password) }
             }
             Spacer(Modifier.height(20.dp))
@@ -403,49 +278,11 @@ fun AuthScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.weight(1f).height(1.dp).background(c.border))
-                Text("  or continue with  ", color = c.mutedInk, fontSize = 13.sp,
+                Text("  or  ", color = c.mutedInk, fontSize = 13.sp,
                     fontWeight = FontWeight.Bold)
                 Box(Modifier.weight(1f).height(1.dp).background(c.border))
             }
             Spacer(Modifier.height(20.dp))
-            // Google sign-in via Credential Manager, exchanged with the
-            // server at /api/auth/google. Needs BuildConfig.GOOGLE_CLIENT_ID
-            // (OAuth web client ID, see README); without it the tap
-            // explains the missing setup instead of faking success.
-            // Full-width white Google button with the real multicolor
-            // "G" logo (Google branding). No Apple button: Linkora has
-            // no Apple auth and Kaiser asked for it to be removed.
-            Box(
-                Modifier.fillMaxWidth().height(56.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.White)
-                    .border(1.dp, Color(0xFFDADCE0), RoundedCornerShape(16.dp))
-                    .clickable(enabled = !googleBusy && !busy) {
-                        signInWithGoogle()
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (googleBusy) {
-                    CircularProgressIndicator(
-                        color = Color(0xFF4285F4),
-                        modifier = Modifier.size(24.dp))
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        GoogleGLogo(Modifier.size(22.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Text("Continue with Google",
-                            color = Color(0xFF1F1F1F),
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.5.sp)
-                    }
-                }
-            }
-            if (googleError != null) {
-                Spacer(Modifier.height(12.dp))
-                Text(googleError!!, color = c.accent, fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold)
-            }
-            Spacer(Modifier.height(18.dp))
             Box(
                 Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(16.dp))
                     .border(1.5.dp, c.border, RoundedCornerShape(16.dp))
@@ -506,6 +343,8 @@ fun ProfileScreen(
     onChangePassword: (suspend (String, String) -> Result<Unit>)? = null,
     onDeleteAccount: (suspend (String) -> Result<Unit>)? = null,
     onAccountDeleted: () -> Unit = {},
+    /** Stored avatar seed (account email); null = derive from email. */
+    avatarSeed: String? = null,
 ) {
     val c = LocalLinkoraColors.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -570,13 +409,8 @@ fun ProfileScreen(
                         .border(1.dp, c.border, RoundedCornerShape(24.dp)).padding(26.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Box(
-                        Modifier.size(76.dp).clip(CircleShape).background(c.raised),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Filled.Person, null, tint = c.secondaryInk,
-                            modifier = Modifier.size(38.dp))
-                    }
+                    // Generic guest avatar (no seed = guest look).
+                    UserAvatar(seed = null, modifier = Modifier.size(84.dp))
                     Spacer(Modifier.height(16.dp))
                     Text("Browsing as guest", color = c.ink, fontWeight = FontWeight.ExtraBold,
                         fontSize = 20.sp)
@@ -608,15 +442,12 @@ fun ProfileScreen(
                         .border(1.dp, c.border, RoundedCornerShape(24.dp)).padding(20.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        Modifier.size(62.dp).clip(CircleShape).background(c.raised),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            profileInitials(email), color = c.ink,
-                            fontWeight = FontWeight.ExtraBold, fontSize = 20.sp,
-                        )
-                    }
+                    // Unique cartoon avatar generated from the
+                    // account email: same user, same avatar, always.
+                    UserAvatar(
+                        seed = avatarSeed ?: email,
+                        modifier = Modifier.size(68.dp),
+                    )
                     Spacer(Modifier.width(16.dp))
                     Column {
                         Text(profileDisplayName(email), color = c.ink,
@@ -876,17 +707,6 @@ private fun profileDisplayName(email: String): String {
     if (words.isEmpty()) return local
     return words.joinToString(" ") { w ->
         w.replaceFirstChar { it.uppercase() }
-    }
-}
-
-/** Avatar initials: first letters of the first two name words. */
-private fun profileInitials(email: String): String {
-    val words = email.substringBefore("@")
-        .split('.', '_', '-').filter { it.isNotBlank() }
-    return when {
-        words.size >= 2 -> (words[0].take(1) + words[1].take(1)).uppercase()
-        words.size == 1 -> words[0].take(2).uppercase()
-        else -> "?"
     }
 }
 
