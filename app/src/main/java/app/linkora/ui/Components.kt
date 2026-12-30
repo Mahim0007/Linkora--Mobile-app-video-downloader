@@ -40,6 +40,7 @@ import app.linkora.data.DownloadItem
 import app.linkora.data.MediaKind
 import app.linkora.data.Platform
 import app.linkora.data.formatBytes
+import app.linkora.data.youtubeThumbnailUrl
 import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.PlatformColors
 import coil.compose.AsyncImage
@@ -205,7 +206,7 @@ fun DownloadRow(
             }
             Spacer(Modifier.width(12.dp))
         }
-        Thumb(item.thumbnailUrl, item.kind, Modifier.size(52.dp))
+        Thumb(item.thumbnailUrl ?: youtubeThumbnailUrl(item.url), item.kind, Modifier.size(52.dp))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
