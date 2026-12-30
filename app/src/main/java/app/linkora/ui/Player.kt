@@ -1,5 +1,6 @@
 package app.linkora.ui
 
+import android.net.Uri
 import android.view.ViewGroup
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -40,6 +41,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,19 +55,30 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
 import androidx.media3.ui.PlayerView
 import app.linkora.data.DownloadItem
 import app.linkora.data.MediaKind
 import app.linkora.data.formatBytes
 import app.linkora.data.formatDuration
+import app.linkora.player.AudioController
 import app.linkora.theme.LocalLinkoraColors
 import kotlinx.coroutines.delay
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.sin
 
+/**
+ * Audio plays through the background [app.linkora.player.PlaybackService]
+ * (notification + lock-screen controls, keeps playing screen-off);
+ * video uses an in-activity ExoPlayer. Both feed the same UI below via
+ * the common [Player] interface. [queue] is the downloaded-files list;
+ * for audio the service queue is its audio subset, so notification
+ * next/previous walk downloaded songs.
+ */
 @Composable
 fun PlayerScreen(
     item: DownloadItem?,
@@ -92,41 +105,181 @@ fun PlayerScreen(
         return
     }
 
+    if (item.kind == MediaKind.AUDIO) {
+        AudioPlayerHost(item, queue, onBack, onShare, onNext)
+    } else {
+        VideoPlayerHost(item, queue, onBack, onShare, onNext)
+    }
+}
+
+@Composable
+private fun AudioPlayerHost(
+    item: DownloadItem,
+    queue: List<DownloadItem>,
+    onBack: () -> Unit,
+    onShare: (DownloadItem) -> Unit,
+    onNext: (DownloadItem) -> Unit,
+) {
+    val context = LocalContext.current
+    var controller by remember { mutableStateOf<MediaController?>(null) }
+    // Connect once; the controller intentionally outlives this screen so
+    // playback continues in the background (see AudioController).
+    DisposableEffect(Unit) {
+        AudioController.connect(context) { controller = it }
+        onDispose { }
+    }
+    LaunchedEffect(controller, item.id) {
+        controller?.let { syncAudioQueue(it, item, queue) }
+    }
+    PlayerContent(item, queue, controller, onBack, onShare, onNext)
+}
+
+/** Point the service queue at [item] within the downloaded-audio list,
+ *  without restarting a song that is already playing. */
+private fun syncAudioQueue(
+    controller: MediaController,
+    item: DownloadItem,
+    queue: List<DownloadItem>,
+) {
+    val audioQueue = queue.filter {
+        it.kind == MediaKind.AUDIO && it.filePath != null &&
+            File(it.filePath).exists()
+    }.ifEmpty { listOf(item) }
+    val startIndex = audioQueue.indexOfFirst { it.id == item.id }
+        .takeIf { it >= 0 } ?: 0
+    val wantedIds = audioQueue.map { it.id.toString() }
+    val currentIds = (0 until controller.mediaItemCount)
+        .map { controller.getMediaItemAt(it).mediaId }
+    when {
+        // Same queue, same song already loaded: leave it playing/paused.
+        currentIds == wantedIds &&
+            controller.currentMediaItem?.mediaId == item.id.toString() -> Unit
+        // Same queue, different song tapped: jump within the queue.
+        currentIds == wantedIds -> {
+            controller.seekTo(startIndex, 0)
+            controller.play()
+        }
+        // New/changed queue: load it at the tapped song.
+        else -> {
+            controller.setMediaItems(
+                audioQueue.map { entry ->
+                    MediaItem.Builder()
+                        .setMediaId(entry.id.toString())
+                        .setUri(Uri.fromFile(File(entry.filePath!!)))
+                        .setMediaMetadata(
+                            MediaMetadata.Builder()
+                                .setTitle(entry.title)
+                                .setArtist(entry.author)
+                                .setAlbumTitle(entry.platform.label)
+                                .build()
+                        )
+                        .build()
+                },
+                startIndex,
+                0,
+            )
+            controller.prepare()
+            controller.play()
+        }
+    }
+}
+
+@Composable
+private fun VideoPlayerHost(
+    item: DownloadItem,
+    queue: List<DownloadItem>,
+    onBack: () -> Unit,
+    onShare: (DownloadItem) -> Unit,
+    onNext: (DownloadItem) -> Unit,
+) {
     val context = LocalContext.current
     val player = remember(item.id) {
         ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(File(item.filePath).toURI().toString()))
+            setMediaItem(MediaItem.fromUri(File(item.filePath!!).toURI().toString()))
             prepare()
             playWhenReady = true
         }
     }
-    var playing by remember(item.id) { mutableStateOf(true) }
+    DisposableEffect(item.id) {
+        // Don't let background audio talk over the video.
+        AudioController.pauseIfPlaying()
+        onDispose { player.release() }
+    }
+    PlayerContent(item, queue, player, onBack, onShare, onNext)
+}
+
+@Composable
+private fun PlayerContent(
+    item: DownloadItem,
+    queue: List<DownloadItem>,
+    player: Player?,
+    onBack: () -> Unit,
+    onShare: (DownloadItem) -> Unit,
+    onNext: (DownloadItem) -> Unit,
+) {
+    val c = LocalLinkoraColors.current
+    var playing by remember { mutableStateOf(false) }
     var position by remember(item.id) { mutableLongStateOf(0L) }
     var duration by remember(item.id) { mutableLongStateOf(0L) }
-    var speed by remember(item.id) { mutableFloatStateOf(1f) }
-    var repeat by remember(item.id) { mutableStateOf(false) }
+    var speed by remember { mutableFloatStateOf(1f) }
+    var repeat by remember { mutableStateOf(false) }
+    val repeatNow by rememberUpdatedState(repeat)
+    val itemNow by rememberUpdatedState(item)
+    val queueNow by rememberUpdatedState(queue)
 
-    DisposableEffect(item.id) {
+    // Apply speed/repeat to whichever player instance is current
+    // (a fresh ExoPlayer per video; the shared controller for audio).
+    LaunchedEffect(player) {
+        player?.setPlaybackSpeed(speed)
+        player?.repeatMode =
+            if (repeat) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        playing = player?.isPlaying == true
+    }
+
+    DisposableEffect(player) {
+        val current = player ?: return@DisposableEffect onDispose { }
         val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_READY) duration = player.duration.coerceAtLeast(0)
-                if (state == Player.STATE_ENDED && !repeat) {
-                    val idx = queue.indexOfFirst { it.id == item.id }
-                    queue.getOrNull(idx + 1)?.let(onNext)
+                if (state == Player.STATE_READY) {
+                    duration = current.duration.coerceAtLeast(0)
+                }
+                // Video only: audio auto-advances inside the service
+                // queue and reports through onMediaItemTransition.
+                if (state == Player.STATE_ENDED && !repeatNow &&
+                    itemNow.kind == MediaKind.VIDEO
+                ) {
+                    val idx = queueNow.indexOfFirst { it.id == itemNow.id }
+                    queueNow.getOrNull(idx + 1)?.let(onNext)
+                }
+            }
+
+            override fun onMediaItemTransition(
+                mediaItem: MediaItem?,
+                reason: Int,
+            ) {
+                // Notification / lock-screen next-previous (or auto-
+                // advance) changed the song: follow it in the UI.
+                val id = mediaItem?.mediaId?.toLongOrNull() ?: return
+                if (id != itemNow.id) {
+                    queueNow.firstOrNull { it.id == id }?.let(onNext)
                 }
             }
         }
-        player.addListener(listener)
-        onDispose {
-            player.removeListener(listener)
-            player.release()
-        }
+        current.addListener(listener)
+        onDispose { current.removeListener(listener) }
     }
-    LaunchedEffect(item.id) {
+    LaunchedEffect(player, item.id) {
         while (true) {
-            position = player.currentPosition
-            if (duration == 0L) duration = player.duration.coerceAtLeast(0)
+            if (player != null) {
+                position = player.currentPosition.coerceAtLeast(0)
+                val d = player.duration
+                if (d > 0) duration = d
+                playing = player.isPlaying
+            }
             delay(400)
         }
     }
@@ -143,7 +296,7 @@ fun PlayerScreen(
                 Text(if (item.kind == MediaKind.AUDIO) "Now playing" else "Offline video",
                     color = c.ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Text(
-                    if (item.kind == MediaKind.AUDIO) "Extracted audio · Offline"
+                    if (item.kind == MediaKind.AUDIO) "Extracted audio · plays in background"
                     else "${item.formatLabel} · Saved locally",
                     color = c.secondaryInk, fontSize = 12.sp,
                 )
@@ -226,7 +379,7 @@ fun PlayerScreen(
             value = if (duration > 0) position.toFloat() / duration else 0f,
             onValueChange = { frac ->
                 if (duration > 0) {
-                    player.seekTo((frac * duration).toLong())
+                    player?.seekTo((frac * duration).toLong())
                     position = (frac * duration).toLong()
                 }
             },
@@ -250,17 +403,23 @@ fun PlayerScreen(
                 tint = if (repeat) c.accent else c.secondaryInk,
                 modifier = Modifier.size(26.dp).clickable {
                     repeat = !repeat
-                    player.repeatMode =
+                    player?.repeatMode =
                         if (repeat) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                 })
             Icon(Icons.Filled.SkipPrevious, "Previous", tint = c.ink,
                 modifier = Modifier.size(34.dp).clickable {
                     val idx = queue.indexOfFirst { it.id == item.id }
-                    queue.getOrNull(idx - 1)?.let(onNext) ?: player.seekTo(0)
+                    when {
+                        item.kind == MediaKind.AUDIO &&
+                            player?.hasPreviousMediaItem() == true ->
+                            player?.seekToPreviousMediaItem()
+                        idx > 0 -> onNext(queue[idx - 1])
+                        else -> player?.seekTo(0)
+                    }
                 })
             Box(
                 Modifier.size(76.dp).clip(CircleShape).background(c.ink)
-                    .clickable { if (playing) player.pause() else player.play() },
+                    .clickable { if (playing) player?.pause() else player?.play() },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -272,14 +431,20 @@ fun PlayerScreen(
             Icon(Icons.Filled.SkipNext, "Next", tint = c.ink,
                 modifier = Modifier.size(34.dp).clickable {
                     val idx = queue.indexOfFirst { it.id == item.id }
-                    queue.getOrNull(idx + 1)?.let(onNext)
+                    if (item.kind == MediaKind.AUDIO &&
+                        player?.hasNextMediaItem() == true
+                    ) {
+                        player?.seekToNextMediaItem()
+                    } else {
+                        queue.getOrNull(idx + 1)?.let(onNext)
+                    }
                 })
             Text(
                 "${speed}x", color = c.ink, fontWeight = FontWeight.Bold, fontSize = 13.sp,
                 modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(c.raised)
                     .clickable {
                         speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; else -> 1f }
-                        player.setPlaybackSpeed(speed)
+                        player?.setPlaybackSpeed(speed)
                     }.padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }
