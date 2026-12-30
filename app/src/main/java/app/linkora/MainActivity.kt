@@ -51,7 +51,9 @@ import app.linkora.data.DownloadState
 import app.linkora.data.MediaKind
 import app.linkora.data.Platform
 import app.linkora.download.DownloadService
+import app.linkora.engine.OnDevice
 import app.linkora.net.ResolveResult
+import app.linkora.player.AudioController
 import app.linkora.theme.LinkoraTheme
 import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.ThemeMode
@@ -170,7 +172,7 @@ private fun LinkoraRoot(
             homeState = HomeState.Loading(url = clean)
             // Instant title/thumbnail (oEmbed) while formats resolve.
             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                val preview = app.linkora.engine.OnDevice.quickPreview(clean)
+                val preview = OnDevice.quickPreview(clean)
                 if (preview != null) {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                         val cur = homeState
@@ -509,6 +511,43 @@ private fun LinkoraRoot(
                             onBack = { tab = Tab.LIBRARY },
                             onShare = { shareItem(it) },
                             onOpenWith = { openWithItem(it) },
+                            onSaveToGallery = { item ->
+                                scope.launch {
+                                    val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        app.engine.saveToPublicStorage(item)
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        if (ok) "Saved to Gallery / Files" else "Could not save file",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                            onExtractAudio = { item ->
+                                app.engine.enqueueByUrl(
+                                    url = item.url,
+                                    title = item.title,
+                                    author = item.author,
+                                    platform = item.platform,
+                                    kind = MediaKind.AUDIO,
+                                    thumbnailUrl = item.thumbnailUrl,
+                                )
+                                Toast.makeText(
+                                    context, "Extracting MP3 audio in Library",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                tab = Tab.LIBRARY
+                            },
+                            onRename = { id, name -> app.engine.rename(id, name) },
+                            onDelete = { item, deleteFile ->
+                                if (item.kind == MediaKind.AUDIO) AudioController.stopIfPlayingId(item.id)
+                                if (playing?.id == item.id) playing = null
+                                app.engine.delete(item, deleteFile)
+                            },
+                            onToggleFavorite = { item ->
+                                app.db.setFavorite(item.id, !item.favorite)
+                                app.engine.refresh()
+                            },
                             onNext = { playing = it },
                         )
                     }

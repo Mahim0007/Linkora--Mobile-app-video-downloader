@@ -4,7 +4,10 @@ import android.net.Uri
 import android.view.ViewGroup
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,12 +20,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -30,6 +40,9 @@ import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -47,14 +60,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -90,6 +111,8 @@ fun PlayerScreen(
     onBack: () -> Unit,
     onShare: (DownloadItem) -> Unit,
     onOpenWith: (DownloadItem) -> Unit = {},
+    onSaveToGallery: (DownloadItem) -> Unit = {},
+    onExtractAudio: (DownloadItem) -> Unit = {},
     onRename: (Long, String) -> Unit = { _, _ -> },
     onDelete: (DownloadItem, Boolean) -> Unit = { _, _ -> },
     onToggleFavorite: (DownloadItem) -> Unit = {},
@@ -115,12 +138,12 @@ fun PlayerScreen(
 
     if (item.kind == MediaKind.AUDIO) {
         AudioPlayerHost(
-            item, queue, onBack, onShare, onOpenWith,
+            item, queue, onBack, onShare, onOpenWith, onSaveToGallery, onExtractAudio,
             onRename, onDelete, onToggleFavorite, onNext,
         )
     } else {
         VideoPlayerHost(
-            item, queue, onBack, onShare, onOpenWith,
+            item, queue, onBack, onShare, onOpenWith, onSaveToGallery, onExtractAudio,
             onRename, onDelete, onToggleFavorite, onNext,
         )
     }
@@ -133,6 +156,8 @@ private fun AudioPlayerHost(
     onBack: () -> Unit,
     onShare: (DownloadItem) -> Unit,
     onOpenWith: (DownloadItem) -> Unit = {},
+    onSaveToGallery: (DownloadItem) -> Unit = {},
+    onExtractAudio: (DownloadItem) -> Unit = {},
     onRename: (Long, String) -> Unit = { _, _ -> },
     onDelete: (DownloadItem, Boolean) -> Unit = { _, _ -> },
     onToggleFavorite: (DownloadItem) -> Unit = {},
@@ -150,7 +175,7 @@ private fun AudioPlayerHost(
         controller?.let { syncAudioQueue(it, item, queue) }
     }
     PlayerContent(
-        item, queue, controller, onBack, onShare, onOpenWith,
+        item, queue, controller, onBack, onShare, onOpenWith, onSaveToGallery, onExtractAudio,
         onRename, onDelete, onToggleFavorite, onNext,
     )
 }
@@ -212,6 +237,8 @@ private fun VideoPlayerHost(
     onBack: () -> Unit,
     onShare: (DownloadItem) -> Unit,
     onOpenWith: (DownloadItem) -> Unit = {},
+    onSaveToGallery: (DownloadItem) -> Unit = {},
+    onExtractAudio: (DownloadItem) -> Unit = {},
     onRename: (Long, String) -> Unit = { _, _ -> },
     onDelete: (DownloadItem, Boolean) -> Unit = { _, _ -> },
     onToggleFavorite: (DownloadItem) -> Unit = {},
@@ -240,7 +267,7 @@ private fun VideoPlayerHost(
         }
     }
     PlayerContent(
-        item, queue, player, onBack, onShare, onOpenWith,
+        item, queue, player, onBack, onShare, onOpenWith, onSaveToGallery, onExtractAudio,
         onRename, onDelete, onToggleFavorite, onNext,
     )
 }
@@ -253,6 +280,8 @@ private fun PlayerContent(
     onBack: () -> Unit,
     onShare: (DownloadItem) -> Unit,
     onOpenWith: (DownloadItem) -> Unit = {},
+    onSaveToGallery: (DownloadItem) -> Unit = {},
+    onExtractAudio: (DownloadItem) -> Unit = {},
     onRename: (Long, String) -> Unit = { _, _ -> },
     onDelete: (DownloadItem, Boolean) -> Unit = { _, _ -> },
     onToggleFavorite: (DownloadItem) -> Unit = {},
@@ -264,6 +293,8 @@ private fun PlayerContent(
     var duration by remember(item.id) { mutableLongStateOf(0L) }
     var speed by remember { mutableFloatStateOf(1f) }
     var repeat by remember { mutableStateOf(false) }
+    var muted by remember(item.id) { mutableStateOf(false) }
+    var fullscreen by remember { mutableStateOf(false) }
     var showOptions by remember { mutableStateOf(false) }
     val repeatNow by rememberUpdatedState(repeat)
     val itemNow by rememberUpdatedState(item)
@@ -326,212 +357,520 @@ private fun PlayerContent(
         }
     }
 
+    fun togglePlay() {
+        if (playing) {
+            player?.pause()
+        } else {
+            if (player?.playbackState == Player.STATE_ENDED) {
+                player.seekTo(0)
+            }
+            player?.play()
+        }
+    }
+
+    fun seekBy(deltaMs: Long) {
+        val target = (position + deltaMs).coerceIn(0L, duration.coerceAtLeast(0L))
+        player?.seekTo(target)
+        position = target
+    }
+
+    val progress = (if (duration > 0) position.toFloat() / duration else 0f).coerceIn(0f, 1f)
+
     Column(
-        Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 20.dp),
+        Modifier.fillMaxSize().background(c.canvas)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp),
     ) {
         Spacer(Modifier.height(12.dp))
+        // Figma D05 / P05 header: bordered square buttons + centered title & monospace subtitle
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.KeyboardArrowDown, "Back", tint = c.ink,
-                modifier = Modifier.size(30.dp).clickable { onBack() })
+            Box(
+                Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(c.surface)
+                    .border(1.dp, c.border, RoundedCornerShape(12.dp))
+                    .clickable { onBack() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.KeyboardArrowDown, "Back", tint = c.ink,
+                    modifier = Modifier.size(22.dp))
+            }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(if (item.kind == MediaKind.AUDIO) "Now playing" else "Offline video",
                     color = c.ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Text(
-                    if (item.kind == MediaKind.AUDIO) "Extracted audio · plays in background"
-                    else "${item.formatLabel} · Saved locally",
-                    color = c.secondaryInk, fontSize = 12.sp,
+                    if (item.kind == MediaKind.AUDIO) "Extracted audio · Offline"
+                    else "${item.formatLabel} · ${item.ext.uppercase()}",
+                    color = c.secondaryInk, fontSize = 11.5.sp,
+                    fontFamily = FontFamily.Monospace,
                 )
             }
-            Icon(Icons.Filled.MoreVert, "More", tint = c.ink,
-                modifier = Modifier.size(26.dp).clickable { showOptions = true })
-        }
-        Spacer(Modifier.height(20.dp))
-
-        if (item.kind == MediaKind.VIDEO) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        this.player = player
-                        useController = false
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                        )
-                    }
-                },
-                update = { view ->
-                    if (view.player !== player) view.player = player
-                },
-                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(20.dp)).background(Color.Black),
-            )
-        } else {
-            // Studio tape-deck style cover
             Box(
-                Modifier.fillMaxWidth().aspectRatio(1.15f)
-                    .clip(RoundedCornerShape(26.dp)).background(c.surface),
+                Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(c.surface)
+                    .border(1.dp, c.border, RoundedCornerShape(12.dp))
+                    .clickable { showOptions = true },
                 contentAlignment = Alignment.Center,
             ) {
-                val accent = c.accent; val ring = c.subtle
-                Canvas(Modifier.fillMaxSize().padding(36.dp)) {
-                    val r = size.minDimension / 4.4f
-                    val cy = size.height / 2
-                    listOf(size.width * 0.28f, size.width * 0.72f).forEachIndexed { i, cx ->
-                        drawCircle(ring, r, Offset(cx, cy),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(10f))
-                        if (i == 0) drawArc(accent, -90f, 250f, false,
-                            topLeft = Offset(cx - r, cy - r),
-                            size = androidx.compose.ui.geometry.Size(r * 2, r * 2),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(10f))
-                        drawCircle(ring, r * 0.34f, Offset(cx, cy),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(6f))
-                    }
-                }
-                Text(
-                    "SIDE A · ${item.formatLabel.uppercase()}",
-                    color = c.mutedInk, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.align(Alignment.TopStart).padding(18.dp),
-                )
-                Box(
-                    Modifier.align(Alignment.TopEnd).padding(18.dp).size(9.dp)
-                        .clip(CircleShape).background(c.accent)
-                )
+                Icon(Icons.Filled.MoreHoriz, "More", tint = c.ink,
+                    modifier = Modifier.size(21.dp))
             }
-        }
-
-        Spacer(Modifier.height(22.dp))
-        Text(item.title, color = c.ink, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold,
-            maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.height(4.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("${item.author} · ${item.platform.label}",
-                color = c.secondaryInk, fontSize = 13.5.sp)
-            Text(item.formatLabel, color = c.secondaryInk, fontSize = 12.5.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(c.raised)
-                    .padding(horizontal = 10.dp, vertical = 4.dp))
         }
         Spacer(Modifier.height(18.dp))
 
-        if (item.kind == MediaKind.AUDIO) {
-            Waveform(
-                progress = if (duration > 0) position.toFloat() / duration else 0f,
-                seed = item.id,
-            )
-            Spacer(Modifier.height(6.dp))
-        }
-        Slider(
-            value = (if (duration > 0) position.toFloat() / duration else 0f).coerceIn(0f, 1f),
-            onValueChange = { frac ->
-                if (duration > 0) {
-                    player?.seekTo((frac * duration).toLong())
-                    position = (frac * duration).toLong()
-                }
-            },
-            colors = SliderDefaults.colors(
-                thumbColor = c.accent, activeTrackColor = c.accent,
-                inactiveTrackColor = c.raised,
-            ),
-        )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(formatDuration(position / 1000).ifEmpty { "0:00" },
-                color = c.secondaryInk, fontSize = 12.5.sp)
-            Text(formatBytes(item.totalBytes), color = c.mutedInk, fontSize = 12.sp)
-            Text(formatDuration(duration / 1000).ifEmpty { "0:00" },
-                color = c.secondaryInk, fontSize = 12.5.sp)
-        }
-        Spacer(Modifier.height(14.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Filled.Repeat, "Repeat",
-                tint = if (repeat) c.accent else c.secondaryInk,
-                modifier = Modifier.size(26.dp).clickable {
-                    repeat = !repeat
-                    player?.repeatMode =
-                        if (repeat) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                })
-            Icon(Icons.Filled.SkipPrevious, "Previous", tint = c.ink,
-                modifier = Modifier.size(34.dp).clickable {
-                    val idx = queue.indexOfFirst { it.id == item.id }
-                    when {
-                        item.kind == MediaKind.AUDIO &&
-                            player?.hasPreviousMediaItem() == true ->
-                            player?.seekToPreviousMediaItem()
-                        idx > 0 -> onNext(queue[idx - 1])
-                        else -> player?.seekTo(0)
-                    }
-                })
+        if (item.kind == MediaKind.VIDEO) {
+            // Figma P05: Video stage with -10 / Play-Pause / +10 overlay
             Box(
-                Modifier.size(76.dp).clip(CircleShape).background(c.ink)
-                    .clickable {
-                        if (playing) {
-                            player?.pause()
-                        } else {
-                            if (player?.playbackState == Player.STATE_ENDED) {
-                                player.seekTo(0)
-                            }
-                            player?.play()
+                Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(20.dp)).background(Color.Black),
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            this.player = player
+                            useController = false
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
                         }
                     },
+                    update = { view ->
+                        if (view.player !== player) view.player = player
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Row(
+                    Modifier.align(Alignment.Center),
+                    horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(46.dp).clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .clickable { seekBy(-10_000L) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("-10", color = Color.White, fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                    }
+                    Box(
+                        Modifier.size(62.dp).clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.92f))
+                            .clickable { togglePlay() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = "Play or pause", tint = Color.Black,
+                            modifier = Modifier.size(32.dp),
+                        )
+                    }
+                    Box(
+                        Modifier.size(46.dp).clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .clickable { seekBy(10_000L) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("+10", color = Color.White, fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Slider(
+                value = progress,
+                onValueChange = { frac ->
+                    if (duration > 0) {
+                        player?.seekTo((frac * duration).toLong())
+                        position = (frac * duration).toLong()
+                    }
+                },
+                colors = SliderDefaults.colors(
+                    thumbColor = c.accent, activeTrackColor = c.accent,
+                    inactiveTrackColor = c.raised,
+                ),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(formatDuration(position / 1000).ifEmpty { "0:00" },
+                    color = c.secondaryInk, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                Text("${formatBytes(item.totalBytes)} · Saved locally",
+                    color = c.mutedInk, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
+                Text(formatDuration(duration / 1000).ifEmpty { "0:00" },
+                    color = c.secondaryInk, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+            }
+            Spacer(Modifier.height(18.dp))
+            Text(item.title, color = c.ink, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(4.dp))
+            Text("${item.author} · Downloaded from ${item.platform.label}",
+                color = c.secondaryInk, fontSize = 13.5.sp)
+            Spacer(Modifier.height(16.dp))
+            // Figma P05: 3 studio action pills (Speed, Sound on/Muted, Fullscreen)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(13.dp))
+                        .background(c.surface).border(1.dp, c.border, RoundedCornerShape(13.dp))
+                        .clickable {
+                            speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; else -> 1f }
+                            player?.setPlaybackSpeed(speed)
+                        },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Speed, null, tint = c.secondaryInk, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("${speed}x", color = c.ink, fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                }
+                Row(
+                    Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(13.dp))
+                        .background(c.surface).border(1.dp, c.border, RoundedCornerShape(13.dp))
+                        .clickable {
+                            muted = !muted
+                            player?.volume = if (muted) 0f else 1f
+                        },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        if (muted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
+                        null, tint = if (muted) c.accent else c.secondaryInk,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (muted) "Muted" else "Sound on", color = c.ink, fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold)
+                }
+                Row(
+                    Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(13.dp))
+                        .background(c.surface).border(1.dp, c.border, RoundedCornerShape(13.dp))
+                        .clickable { fullscreen = true },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Fullscreen, null, tint = c.secondaryInk,
+                        modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Fullscreen", color = c.ink, fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold)
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            // Figma P05: Extract audio track card
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                    .background(c.surface)
+                    .border(1.dp, c.accent.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                    .clickable { onExtractAudio(item) }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.size(44.dp).clip(RoundedCornerShape(13.dp)).background(c.accentSoft),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.GraphicEq, null, tint = c.accent, modifier = Modifier.size(22.dp))
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Extract audio track", color = c.ink, fontWeight = FontWeight.Bold,
+                        fontSize = 15.5.sp)
+                    Text("Save as MP3 320k", color = c.secondaryInk, fontSize = 12.5.sp,
+                        fontFamily = FontFamily.Monospace)
+                }
+                Icon(Icons.Filled.ChevronRight, null, tint = c.accent, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.height(16.dp))
+            // Figma P05: Primary white "Save to Gallery" + bordered "Share video"
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(15.dp))
+                        .background(c.ink).clickable { onSaveToGallery(item) },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Download, null, tint = c.canvas, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Save to Gallery", color = c.canvas, fontWeight = FontWeight.Bold,
+                        fontSize = 14.5.sp)
+                }
+                Row(
+                    Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(15.dp))
+                        .background(c.surface).border(1.dp, c.border, RoundedCornerShape(15.dp))
+                        .clickable { onShare(item) },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Share, null, tint = c.ink, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Share video", color = c.ink, fontWeight = FontWeight.Bold,
+                        fontSize = 14.5.sp)
+                }
+            }
+        } else {
+            // Figma D05: Studio tape-deck cover with reels, tape path, VU meter & LED bar
+            Box(
+                Modifier.fillMaxWidth().aspectRatio(1.05f)
+                    .clip(RoundedCornerShape(26.dp)).background(c.surface)
+                    .border(1.dp, c.border, RoundedCornerShape(26.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = "Play or pause", tint = c.canvas,
-                    modifier = Modifier.size(38.dp),
+                val accent = c.accent
+                val ring = c.subtle
+                val border = c.border
+                val success = c.success
+                val amber = Color(0xFFF59E0B)
+                Canvas(Modifier.fillMaxSize().padding(22.dp)) {
+                    val w = size.width
+                    val h = size.height
+                    // Inner bezel
+                    drawRoundRect(
+                        color = border,
+                        cornerRadius = CornerRadius(24f, 24f),
+                        style = Stroke(2f),
+                    )
+                    val r = w * 0.175f
+                    val cy = h * 0.43f
+                    val leftX = w * 0.30f
+                    val rightX = w * 0.70f
+                    // Reels
+                    listOf(leftX, rightX).forEachIndexed { i, cx ->
+                        drawCircle(ring, r, Offset(cx, cy), style = Stroke(8f))
+                        if (i == 0) {
+                            drawArc(
+                                accent.copy(alpha = 0.75f), -90f, 360f * (0.35f + 0.65f * progress),
+                                false, topLeft = Offset(cx - r * 0.78f, cy - r * 0.78f),
+                                size = Size(r * 1.56f, r * 1.56f), style = Stroke(10f),
+                            )
+                        }
+                        drawCircle(ring, r * 0.34f, Offset(cx, cy), style = Stroke(5f))
+                    }
+                    // Tape path + rollers
+                    val rollerY = h * 0.67f
+                    val r1 = Offset(w * 0.41f, rollerY)
+                    val r2 = Offset(w * 0.59f, rollerY)
+                    drawLine(accent.copy(alpha = 0.7f), Offset(leftX + r * 0.55f, cy + r * 0.8f), r1, strokeWidth = 3f)
+                    drawLine(accent.copy(alpha = 0.7f), r1, r2, strokeWidth = 3f)
+                    drawLine(accent.copy(alpha = 0.7f), r2, Offset(rightX - r * 0.55f, cy + r * 0.8f), strokeWidth = 3f)
+                    drawCircle(ring, 7f, r1)
+                    drawCircle(ring, 7f, r2)
+                    // Divider line above VU deck
+                    drawLine(border, Offset(18f, h * 0.73f), Offset(w - 18f, h * 0.73f), strokeWidth = 2f)
+                    // VU meter box (left)
+                    val vuLeft = w * 0.08f
+                    val vuTop = h * 0.78f
+                    val vuW = w * 0.42f
+                    val vuH = h * 0.16f
+                    drawRoundRect(
+                        color = amber.copy(alpha = 0.35f),
+                        topLeft = Offset(vuLeft, vuTop),
+                        size = Size(vuW, vuH),
+                        cornerRadius = CornerRadius(14f, 14f),
+                        style = Stroke(2f),
+                    )
+                    drawArc(
+                        amber.copy(alpha = 0.6f), 205f, 95f, false,
+                        topLeft = Offset(vuLeft + vuW * 0.12f, vuTop + vuH * 0.35f),
+                        size = Size(vuW * 0.76f, vuH * 1.1f), style = Stroke(3f),
+                    )
+                    drawArc(
+                        accent, 300f, 35f, false,
+                        topLeft = Offset(vuLeft + vuW * 0.12f, vuTop + vuH * 0.35f),
+                        size = Size(vuW * 0.76f, vuH * 1.1f), style = Stroke(3.5f),
+                    )
+                    val needleX = vuLeft + vuW * (if (playing) 0.66f else 0.32f)
+                    drawLine(
+                        Color(0xFFFDE68A),
+                        Offset(vuLeft + vuW * 0.50f, vuTop + vuH * 0.92f),
+                        Offset(needleX, vuTop + vuH * 0.18f),
+                        strokeWidth = 3.5f, cap = StrokeCap.Round,
+                    )
+                    // 5 LED dots + level bar (right)
+                    val ledStart = w * 0.61f
+                    val ledY = h * 0.82f
+                    val ledColors = listOf(success, success, success, amber, accent, ring)
+                    ledColors.forEachIndexed { idx, col ->
+                        drawCircle(
+                            if (playing || idx < 3) col else ring,
+                            5.5f, Offset(ledStart + idx * (w * 0.048f), ledY),
+                        )
+                    }
+                    val barTop = h * 0.89f
+                    val barW = w * 0.28f
+                    drawRoundRect(ring, Offset(ledStart - 4f, barTop), Size(barW, 10f), CornerRadius(5f, 5f))
+                    drawRoundRect(
+                        accent, Offset(ledStart - 4f, barTop),
+                        Size(barW * (if (playing) 0.64f else 0.25f), 10f), CornerRadius(5f, 5f),
+                    )
+                }
+                Text(
+                    "SIDE A · ${item.formatLabel.uppercase()}",
+                    color = c.mutedInk, fontSize = 10.5.sp, fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.align(Alignment.TopStart).padding(start = 34.dp, top = 32.dp),
+                )
+                Box(
+                    Modifier.align(Alignment.TopEnd).padding(end = 34.dp, top = 34.dp).size(9.dp)
+                        .clip(CircleShape).background(c.accent),
                 )
             }
-            Icon(Icons.Filled.SkipNext, "Next", tint = c.ink,
-                modifier = Modifier.size(34.dp).clickable {
-                    val idx = queue.indexOfFirst { it.id == item.id }
-                    if (item.kind == MediaKind.AUDIO &&
-                        player?.hasNextMediaItem() == true
-                    ) {
-                        player?.seekToNextMediaItem()
-                    } else {
-                        queue.getOrNull(idx + 1)?.let(onNext)
+
+            Spacer(Modifier.height(22.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(item.title, color = c.ink, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(3.dp))
+                    Text("${item.author} · ${item.platform.label}",
+                        color = c.secondaryInk, fontSize = 13.5.sp)
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(item.formatLabel, color = c.secondaryInk, fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(c.surface)
+                        .border(1.dp, c.border, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp))
+            }
+            Spacer(Modifier.height(18.dp))
+
+            // Interactive seekable waveform (Figma D05)
+            Waveform(
+                progress = progress,
+                seed = item.id,
+                onSeek = { frac ->
+                    if (duration > 0) {
+                        val target = (frac * duration).toLong()
+                        player?.seekTo(target)
+                        position = target
                     }
-                })
-            Text(
-                "${speed}x", color = c.ink, fontWeight = FontWeight.Bold, fontSize = 13.sp,
-                modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(c.raised)
-                    .clickable {
-                        speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; else -> 1f }
-                        player?.setPlaybackSpeed(speed)
-                    }.padding(horizontal = 12.dp, vertical = 8.dp),
+                },
             )
-        }
-        Spacer(Modifier.height(22.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(
-                Modifier.weight(1f).height(54.dp).clip(RoundedCornerShape(16.dp))
-                    .background(c.raised).clickable { onShare(item) },
-                contentAlignment = Alignment.Center,
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(formatDuration(position / 1000).ifEmpty { "0:00" },
+                    color = c.secondaryInk, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                Text(formatBytes(item.totalBytes), color = c.mutedInk, fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace)
+                Text(formatDuration(duration / 1000).ifEmpty { "0:00" },
+                    color = c.secondaryInk, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+            }
+            Spacer(Modifier.height(18.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Share, null, tint = c.ink, modifier = Modifier.size(19.dp))
+                Icon(Icons.Filled.Repeat, "Repeat",
+                    tint = if (repeat) c.accent else c.secondaryInk,
+                    modifier = Modifier.size(26.dp).clickable {
+                        repeat = !repeat
+                        player?.repeatMode =
+                            if (repeat) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                    })
+                Icon(Icons.Filled.SkipPrevious, "Previous", tint = c.ink,
+                    modifier = Modifier.size(34.dp).clickable {
+                        val idx = queue.indexOfFirst { it.id == item.id }
+                        when {
+                            player?.hasPreviousMediaItem() == true ->
+                                player.seekToPreviousMediaItem()
+                            idx > 0 -> onNext(queue[idx - 1])
+                            else -> player?.seekTo(0)
+                        }
+                    })
+                Box(
+                    Modifier.size(72.dp).clip(CircleShape).background(c.ink)
+                        .clickable { togglePlay() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = "Play or pause", tint = c.canvas,
+                        modifier = Modifier.size(36.dp),
+                    )
+                }
+                Icon(Icons.Filled.SkipNext, "Next", tint = c.ink,
+                    modifier = Modifier.size(34.dp).clickable {
+                        val idx = queue.indexOfFirst { it.id == item.id }
+                        if (player?.hasNextMediaItem() == true) {
+                            player.seekToNextMediaItem()
+                        } else {
+                            queue.getOrNull(idx + 1)?.let(onNext)
+                        }
+                    })
+                Text(
+                    "${speed}x", color = c.ink, fontWeight = FontWeight.Bold, fontSize = 12.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(c.surface)
+                        .border(1.dp, c.border, RoundedCornerShape(10.dp))
+                        .clickable {
+                            speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; else -> 1f }
+                            player?.setPlaybackSpeed(speed)
+                        }.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+            Spacer(Modifier.height(22.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(15.dp))
+                        .background(c.surface).border(1.dp, c.border, RoundedCornerShape(15.dp))
+                        .clickable { onSaveToGallery(item) },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Folder, null, tint = c.ink, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Share", color = c.ink, fontWeight = FontWeight.Bold)
+                    Text("Save to Files", color = c.ink, fontWeight = FontWeight.Bold,
+                        fontSize = 14.5.sp)
+                }
+                Row(
+                    Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(15.dp))
+                        .background(c.surface).border(1.dp, c.border, RoundedCornerShape(15.dp))
+                        .clickable { onShare(item) },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Share, null, tint = c.ink, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Share audio", color = c.ink, fontWeight = FontWeight.Bold,
+                        fontSize = 14.5.sp)
                 }
             }
-            Box(
-                Modifier.weight(1f).height(54.dp).clip(RoundedCornerShape(16.dp))
-                    .background(c.raised).clickable { onOpenWith(item) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.OpenInNew, null, tint = c.ink,
-                        modifier = Modifier.size(19.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Open with", color = c.ink, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(20.dp))
+    }
+
+    if (fullscreen && item.kind == MediaKind.VIDEO) {
+        Dialog(
+            onDismissRequest = { fullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            this.player = player
+                            useController = true
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
+                        }
+                    },
+                    update = { view ->
+                        if (view.player !== player) view.player = player
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    Modifier.align(Alignment.TopEnd).padding(16.dp).size(42.dp)
+                        .clip(CircleShape).background(Color.Black.copy(alpha = 0.6f))
+                        .clickable { fullscreen = false },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.Close, "Exit fullscreen", tint = Color.White,
+                        modifier = Modifier.size(22.dp))
                 }
             }
         }
-        Spacer(Modifier.height(16.dp))
     }
 
     if (showOptions) {
@@ -557,22 +896,43 @@ private fun PlayerContent(
 }
 
 @Composable
-private fun Waveform(progress: Float, seed: Long) {
+private fun Waveform(progress: Float, seed: Long, onSeek: (Float) -> Unit) {
     val c = LocalLinkoraColors.current
-    val accent = c.accent; val dim = c.subtle
-    Canvas(Modifier.fillMaxWidth().height(56.dp)) {
-        val bars = 56
+    val accent = c.accent; val dim = c.subtle; val head = c.ink
+    Canvas(
+        Modifier.fillMaxWidth().height(56.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    onSeek((offset.x / size.width).coerceIn(0f, 1f))
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, _ ->
+                    onSeek((change.position.x / size.width).coerceIn(0f, 1f))
+                }
+            },
+    ) {
+        val bars = 48
         val gap = size.width / bars
         for (i in 0 until bars) {
-            val h = (0.25f + 0.75f * abs(sin((i + seed % 17) * 0.55f))) * size.height
+            val h = (0.22f + 0.78f * abs(sin((i + seed % 17) * 0.55f))) * size.height
             val x = gap * i + gap / 2
             drawLine(
                 color = if (i.toFloat() / bars <= progress) accent else dim,
                 start = Offset(x, (size.height - h) / 2),
                 end = Offset(x, (size.height + h) / 2),
                 strokeWidth = gap * 0.45f,
-                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                cap = StrokeCap.Round,
             )
         }
+        // Crisp vertical playhead (Figma D05)
+        val playX = (progress * size.width).coerceIn(2f, size.width - 2f)
+        drawLine(
+            color = head,
+            start = Offset(playX, 2f),
+            end = Offset(playX, size.height - 2f),
+            strokeWidth = 3.5f,
+            cap = StrokeCap.Round,
+        )
     }
 }
