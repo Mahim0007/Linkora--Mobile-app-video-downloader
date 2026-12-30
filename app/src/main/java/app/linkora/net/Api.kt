@@ -102,6 +102,12 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
     /** True when a real (https) server is configured; false = demo mode. */
     val hasServer: Boolean get() = base().isNotEmpty()
 
+    /** Android's JSONObject.optString returns the literal "null" for JSON
+     *  null values; this returns [fallback] instead so null fields never
+     *  leak into UI text, thumbnail URLs, or prefilled tokens. */
+    private fun JSONObject.str(key: String, fallback: String = ""): String =
+        if (isNull(key)) fallback else optString(key, fallback)
+
     private data class HttpResult(val code: Int, val text: String) {
         val isSuccessful: Boolean get() = code in 200..299
     }
@@ -168,12 +174,12 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
                 val result = executeOnce(req)
                 if (!result.isSuccessful) return false
                 val j = JSONObject(result.text)
-                val access = j.optString("access_token").ifEmpty { null }
-                val rotated = j.optString("refresh_token").ifEmpty { null }
+                val access = j.str("access_token").ifEmpty { null }
+                val rotated = j.str("refresh_token").ifEmpty { null }
                 if (access == null || rotated == null) return false
                 prefs.accessToken = access
                 prefs.refreshToken = rotated
-                j.optString("session_id").ifEmpty { null }
+                j.str("session_id").ifEmpty { null }
                     ?.let { prefs.sessionId = it }
                 true
             } catch (e: IOException) {
@@ -220,12 +226,27 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
                     ResolveResult.Kind.PRIVATE,
                     "This video is private, age-locked, or removed by its creator."
                 )
+                resp.code == 422 -> {
+                    val detail = runCatching {
+                        JSONObject(resp.text).str("detail").ifEmpty { null }
+                    }.getOrNull() ?: "Could not read that link."
+                    val lower = detail.lowercase()
+                    val kind = when {
+                        "private" in lower || "sign-in" in lower || "sign in" in lower ||
+                            "unavailable" in lower || "removed" in lower ->
+                            ResolveResult.Kind.PRIVATE
+                        "unsupported" in lower || "invalid" in lower || "url" in lower ->
+                            ResolveResult.Kind.INVALID
+                        else -> ResolveResult.Kind.UNKNOWN
+                    }
+                    ResolveResult.Error(kind, detail)
+                }
                 !resp.isSuccessful -> ResolveResult.Error(
                     ResolveResult.Kind.UNKNOWN, "Server error (${resp.code}). Try again."
                 )
                 else -> {
                     val j = JSONObject(resp.text)
-                    if (j.optString("type") == "playlist") {
+                    if (j.str("type") == "playlist") {
                         ResolveResult.Playlist(parsePlaylist(platform, j))
                     } else {
                         ResolveResult.Ok(parseResolved(url, platform, j))
@@ -256,15 +277,15 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
                         f.optInt("fps", 0).takeIf { it > 0 }?.let { append(" · ${it}fps") }
                         if (f.optBoolean("recommended")) append(" · Recommended")
                     }
-                    else -> f.optString("ext", "mp4").uppercase()
+                    else -> f.str("ext", "mp4").uppercase()
                 }
                 formats += FormatOption(
-                    formatId = f.optString("format_id"),
+                    formatId = f.str("format_id"),
                     kind = kind,
-                    label = f.optString("label"),
+                    label = f.str("label"),
                     detail = detail,
                     sizeBytes = f.optLong("filesize", 0),
-                    ext = f.optString("ext", if (kind == MediaKind.AUDIO) "mp3" else "mp4"),
+                    ext = f.str("ext", if (kind == MediaKind.AUDIO) "mp3" else "mp4"),
                     recommended = f.optBoolean("recommended"),
                 )
             }
@@ -273,10 +294,10 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
         addAll("audio_formats", MediaKind.AUDIO)
         return ResolvedMedia(
             url = url, platform = platform,
-            title = j.optString("title", "Untitled"),
-            author = j.optString("uploader").ifEmpty { platform.label },
+            title = j.str("title", "Untitled").ifEmpty { "Untitled" },
+            author = j.str("uploader").ifEmpty { platform.label },
             durationSec = j.optLong("duration_seconds", 0),
-            thumbnailUrl = j.optString("thumbnail").ifBlank { null }
+            thumbnailUrl = j.str("thumbnail").ifBlank { null }
                 ?: youtubeThumbnailUrl(url),
             formats = formats,
         )
@@ -287,20 +308,20 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
         val arr = j.optJSONArray("items")
         if (arr != null) for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val itemUrl = o.optString("url")
+            val itemUrl = o.str("url")
             if (itemUrl.isEmpty()) continue
             items += PlaylistItem(
-                title = o.optString("title", "Untitled"),
+                title = o.str("title", "Untitled").ifEmpty { "Untitled" },
                 url = itemUrl,
                 durationSec = o.optLong("duration_seconds", 0),
-                thumbnailUrl = o.optString("thumbnail").ifBlank { null }
+                thumbnailUrl = o.str("thumbnail").ifBlank { null }
                         ?: youtubeThumbnailUrl(itemUrl),
-                uploader = o.optString("uploader"),
+                uploader = o.str("uploader"),
             )
         }
         return PlaylistInfo(
-            title = j.optString("title", "Playlist"),
-            uploader = j.optString("uploader"),
+            title = j.str("title", "Playlist").ifEmpty { "Playlist" },
+            uploader = j.str("uploader"),
             platform = platform,
             items = items,
         )
@@ -323,9 +344,9 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
                 .build()
         }
         if (!created.isSuccessful) {
-            throw IOException("Server busy or link rejected (${created.code}).")
+            throw serverError(created, "Server busy or link rejected")
         }
-        val jobId = JSONObject(created.text).optString("job_id")
+        val jobId = JSONObject(created.text).str("job_id")
         if (jobId.isEmpty()) throw IOException("Server did not accept the download.")
 
         // Poll for up to ~30 minutes (large files queue server-side).
@@ -337,14 +358,14 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
                 throw IOException("Lost track of the download (${polled.code}).")
             }
             val view = JSONObject(polled.text)
-            when (view.optString("status")) {
+            when (view.str("status")) {
                 "ready" -> {
-                    val path = view.optString("download_url")
+                    val path = view.str("download_url")
                     if (path.isEmpty()) throw IOException("Download link missing.")
                     return@withContext if (path.startsWith("https://")) path else base() + path
                 }
                 "failed", "expired" ->
-                    throw IOException(view.optString("error").ifEmpty { "Download failed on the server." })
+                    throw IOException(view.str("error").ifEmpty { "Download failed on the server." })
                 else -> delay(5_000)
             }
         }
@@ -369,14 +390,14 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
                 http.newCall(req).execute().use { resp ->
                     val text = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
-                        val msg = runCatching { JSONObject(text).optString("detail") }
+                        val msg = runCatching { JSONObject(text).str("detail") }
                             .getOrNull()?.ifEmpty { null } ?: "Sign in failed (${resp.code})"
                         return@withContext Result.failure(IOException(msg))
                     }
                     val j = JSONObject(text)
-                    prefs.accessToken = j.optString("access_token").ifEmpty { null }
-                    prefs.refreshToken = j.optString("refresh_token").ifEmpty { null }
-                    prefs.sessionId = j.optString("session_id").ifEmpty { null }
+                    prefs.accessToken = j.str("access_token").ifEmpty { null }
+                    prefs.refreshToken = j.str("refresh_token").ifEmpty { null }
+                    prefs.sessionId = j.str("session_id").ifEmpty { null }
                     if (j.has("email_verified")) {
                         prefs.emailVerified = j.optBoolean("email_verified")
                     }
@@ -431,9 +452,9 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
                 if (sArr != null) for (i in 0 until sArr.length()) {
                     val o = sArr.getJSONObject(i)
                     sessions += SessionInfo(
-                        sessionId = o.optString("session_id"),
-                        deviceName = o.optString("device_name").ifEmpty { "Unknown device" },
-                        ip = o.optString("ip"),
+                        sessionId = o.str("session_id"),
+                        deviceName = o.str("device_name").ifEmpty { "Unknown device" },
+                        ip = o.str("ip"),
                         createdAtSec = o.optLong("created_at", 0),
                         lastUsedAtSec = o.optLong("last_used_at", 0),
                         current = o.optBoolean("current"),
@@ -444,9 +465,9 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
                 if (eArr != null) for (i in 0 until eArr.length()) {
                     val o = eArr.getJSONObject(i)
                     events += LoginEventInfo(
-                        event = o.optString("event"),
-                        deviceName = o.optString("device_name"),
-                        ip = o.optString("ip"),
+                        event = o.str("event"),
+                        deviceName = o.str("device_name"),
+                        ip = o.str("ip"),
                         createdAtSec = o.optLong("created_at", 0),
                     )
                 }
@@ -519,11 +540,11 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
                 }
                 val j = JSONObject(resp.text)
                 Result.success(ForgotResult(
-                    message = j.optString("message").ifEmpty {
+                    message = j.str("message").ifEmpty {
                         "If an account exists for that email, a password reset code has been sent."
                     },
                     // Non-production servers only; null/absent in production.
-                    devToken = j.optString("dev_reset_token").ifEmpty { null },
+                    devToken = j.str("dev_reset_token").ifEmpty { null },
                 ))
             } catch (e: IOException) {
                 Result.failure(IOException("No internet connection."))
@@ -587,7 +608,7 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
             val j = JSONObject(resp.text)
             val verified = j.optBoolean("email_verified")
             prefs.emailVerified = verified
-            j.optString("dev_email_verification_token").ifEmpty { null }
+            j.str("dev_email_verification_token").ifEmpty { null }
                 ?.let(onDevToken)
             Result.success(verified)
         } catch (e: IOException) {
@@ -661,7 +682,7 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
             if (!resp.isSuccessful) return@withContext null
             val j = JSONObject(resp.text)
             val me = MeInfo(
-                email = j.optString("email"),
+                email = j.str("email"),
                 emailVerified = j.optBoolean("email_verified"),
             )
             if (me.email.isNotEmpty()) prefs.userEmail = me.email
@@ -698,15 +719,15 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
                 val arr = JSONObject(resp.text).optJSONArray("items")
                 if (arr != null) for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
-                    val itemUrl = o.optString("url")
+                    val itemUrl = o.str("url")
                     if (itemUrl.isEmpty()) continue
                     items += SearchItem(
-                        title = o.optString("title", "Untitled"),
+                        title = o.str("title", "Untitled").ifEmpty { "Untitled" },
                         url = itemUrl,
                         durationSec = o.optLong("duration_seconds", 0),
-                        thumbnailUrl = o.optString("thumbnail").ifBlank { null }
+                        thumbnailUrl = o.str("thumbnail").ifBlank { null }
                         ?: youtubeThumbnailUrl(itemUrl),
-                        uploader = o.optString("uploader"),
+                        uploader = o.str("uploader"),
                     )
                 }
                 Result.success(items)
@@ -743,9 +764,9 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
                         serverError(resp, "Google sign-in failed"))
                 }
                 val j = JSONObject(resp.text)
-                prefs.accessToken = j.optString("access_token").ifEmpty { null }
-                prefs.refreshToken = j.optString("refresh_token").ifEmpty { null }
-                prefs.sessionId = j.optString("session_id").ifEmpty { null }
+                prefs.accessToken = j.str("access_token").ifEmpty { null }
+                prefs.refreshToken = j.str("refresh_token").ifEmpty { null }
+                prefs.sessionId = j.str("session_id").ifEmpty { null }
                 if (j.has("email_verified")) {
                     prefs.emailVerified = j.optBoolean("email_verified")
                 }

@@ -69,6 +69,9 @@ object OnDevice {
         }
     }
 
+    private fun JSONObject.str(key: String, fallback: String = ""): String =
+        if (isNull(key)) fallback else optString(key, fallback)
+
     private fun execJson(context: Context, request: YoutubeDLRequest): JSONObject {
         if (!ensureInit(context)) {
             throw IOException("Download engine could not start on this phone. ${initError ?: ""}")
@@ -102,8 +105,11 @@ object OnDevice {
 
     fun resolve(context: Context, url: String): ResolveResult {
         val platform = Platform.fromUrl(url)
-        val playlistLike = "list=" in url || "/playlist" in url ||
-            "facebook.com/watch" in url && "v=" !in url
+        // A single YouTube watch URL carrying list= (e.g. from a Mix) stays a
+        // single video; bare playlist URLs or /playlist paths are playlists.
+        val playlistLike = "/playlist" in url ||
+            ("list=" in url && "v=" !in url) ||
+            ("facebook.com/watch" in url && "v=" !in url)
         val request = YoutubeDLRequest(url).apply {
             addOption("--dump-single-json")
             addOption("--no-warnings")
@@ -118,27 +124,36 @@ object OnDevice {
             ) ResolveResult.Kind.PRIVATE else ResolveResult.Kind.UNKNOWN
             return ResolveResult.Error(kind, e.message ?: "Could not read this link.")
         }
-        if (json.optString("_type") == "playlist" || json.has("entries")) {
+        if (json.str("_type") == "playlist" || json.has("entries")) {
             val items = mutableListOf<PlaylistItem>()
             val entries = json.optJSONArray("entries")
             if (entries != null) for (i in 0 until entries.length()) {
                 val e = entries.optJSONObject(i) ?: continue
-                val itemUrl = e.optString("url").ifEmpty { e.optString("webpage_url") }
+                val rawUrl = e.str("webpage_url").ifEmpty { e.str("url") }
+                val id = e.str("id")
+                val itemUrl = when {
+                    rawUrl.startsWith("http://") || rawUrl.startsWith("https://") -> rawUrl
+                    platform == Platform.YOUTUBE && id.isNotEmpty() ->
+                        "https://www.youtube.com/watch?v=$id"
+                    platform == Platform.YOUTUBE && rawUrl.isNotEmpty() ->
+                        "https://www.youtube.com/watch?v=$rawUrl"
+                    else -> rawUrl
+                }
                 if (itemUrl.isEmpty()) continue
                 items += PlaylistItem(
-                    title = e.optString("title", "Untitled"),
+                    title = e.str("title", "Untitled").ifEmpty { "Untitled" },
                     url = itemUrl,
                     durationSec = e.optDouble("duration", 0.0).toLong(),
                     thumbnailUrl = thumbOf(e) ?: youtubeThumbnailUrl(itemUrl),
-                    uploader = e.optString("uploader").ifEmpty { e.optString("channel") },
+                    uploader = e.str("uploader").ifEmpty { e.str("channel") },
                 )
                 if (items.size >= 50) break
             }
             if (items.isNotEmpty()) {
                 return ResolveResult.Playlist(
                     PlaylistInfo(
-                        title = json.optString("title", "Playlist"),
-                        uploader = json.optString("uploader"),
+                        title = json.str("title", "Playlist").ifEmpty { "Playlist" },
+                        uploader = json.str("uploader").ifEmpty { json.str("channel") },
                         platform = platform,
                         items = items,
                     )
@@ -149,12 +164,12 @@ object OnDevice {
     }
 
     private fun thumbOf(json: JSONObject): String? {
-        json.optString("thumbnail").ifBlank { null }?.let { return it }
+        json.str("thumbnail").ifBlank { null }?.let { return it }
         val thumbs = json.optJSONArray("thumbnails") ?: return null
         var best: String? = null
         for (i in 0 until thumbs.length()) {
             val t = thumbs.optJSONObject(i) ?: continue
-            val u = t.optString("url")
+            val u = t.str("url")
             if (u.isNotEmpty()) best = u
         }
         return best
@@ -172,17 +187,17 @@ object OnDevice {
         val raws = mutableListOf<Raw>()
         if (raw != null) for (i in 0 until raw.length()) {
             val f = raw.optJSONObject(i) ?: continue
-            val id = f.optString("format_id")
+            val id = f.str("format_id")
             if (id.isEmpty()) continue
             val size = f.optLong("filesize", 0).takeIf { it > 0 }
                 ?: f.optLong("filesize_approx", 0)
             raws += Raw(
                 id = id,
-                ext = f.optString("ext", "mp4"),
+                ext = f.str("ext", "mp4").ifEmpty { "mp4" },
                 height = f.optInt("height", 0),
                 fps = f.optDouble("fps", 0.0),
-                vcodec = f.optString("vcodec", "none"),
-                acodec = f.optString("acodec", "none"),
+                vcodec = f.str("vcodec", "none").ifEmpty { "none" },
+                acodec = f.str("acodec", "none").ifEmpty { "none" },
                 size = size,
                 abr = f.optDouble("abr", 0.0),
             )
@@ -236,18 +251,20 @@ object OnDevice {
                 recommended = true,
             )
         }
-        // Audio: MP3 extraction via FFmpeg at fixed bitrates (SnapTube-style).
+        // Audio: MP3 extraction via FFmpeg + native M4A option.
         fun mp3Size(kbps: Int) = if (duration > 0) duration * kbps * 1000 / 8 else 0L
         formats += FormatOption("mp3-320", MediaKind.AUDIO, "MP3 · 320 kbps",
             "Studio audio · Recommended", mp3Size(320), "mp3", recommended = true)
+        formats += FormatOption("m4a-best", MediaKind.AUDIO, "M4A · Original audio",
+            "Native audio", bestAudioSize, "m4a")
         formats += FormatOption("mp3-128", MediaKind.AUDIO, "MP3 · 128 kbps",
             "Small file", mp3Size(128), "mp3")
 
         return ResolvedMedia(
             url = url,
             platform = platform,
-            title = json.optString("title", "Untitled"),
-            author = json.optString("uploader").ifEmpty { json.optString("channel") }
+            title = json.str("title", "Untitled").ifEmpty { "Untitled" },
+            author = json.str("uploader").ifEmpty { json.str("channel") }
                 .ifEmpty { platform.label },
             durationSec = duration,
             thumbnailUrl = thumbOf(json) ?: youtubeThumbnailUrl(url),
@@ -266,17 +283,21 @@ object OnDevice {
         val entries = json.optJSONArray("entries") ?: return items
         for (i in 0 until entries.length()) {
             val e = entries.optJSONObject(i) ?: continue
-            val id = e.optString("id")
-            val itemUrl = e.optString("url").ifEmpty {
-                if (id.isNotEmpty()) "https://www.youtube.com/watch?v=$id" else ""
+            val id = e.str("id")
+            val rawUrl = e.str("webpage_url").ifEmpty { e.str("url") }
+            val itemUrl = when {
+                rawUrl.startsWith("http://") || rawUrl.startsWith("https://") -> rawUrl
+                id.isNotEmpty() -> "https://www.youtube.com/watch?v=$id"
+                rawUrl.isNotEmpty() -> "https://www.youtube.com/watch?v=$rawUrl"
+                else -> ""
             }
             if (itemUrl.isEmpty()) continue
             items += SearchItem(
-                title = e.optString("title", "Untitled"),
+                title = e.str("title", "Untitled").ifEmpty { "Untitled" },
                 url = itemUrl,
                 durationSec = e.optDouble("duration", 0.0).toLong(),
                 thumbnailUrl = thumbOf(e) ?: youtubeThumbnailUrl(itemUrl),
-                uploader = e.optString("uploader").ifEmpty { e.optString("channel") },
+                uploader = e.str("uploader").ifEmpty { e.str("channel") },
             )
         }
         return items
@@ -308,11 +329,15 @@ object OnDevice {
             addOption("--continue")
             addOption("-o", File(dir, "$baseName.%(ext)s").absolutePath)
             if (kind == MediaKind.AUDIO) {
-                val kbps = if (formatId == "mp3-128") "128" else "320"
-                addOption("-f", "bestaudio/best")
-                addOption("--extract-audio")
-                addOption("--audio-format", "mp3")
-                addOption("--audio-quality", "${kbps}K")
+                if (formatId == "m4a-best" || formatId == "audio-m4a-best") {
+                    addOption("-f", "bestaudio[ext=m4a]/bestaudio")
+                } else {
+                    val kbps = if (formatId == "mp3-128" || formatId == "audio-mp3-128") "128" else "320"
+                    addOption("-f", "bestaudio/best")
+                    addOption("--extract-audio")
+                    addOption("--audio-format", "mp3")
+                    addOption("--audio-quality", "${kbps}K")
+                }
             } else {
                 val selector = when {
                     formatId.isEmpty() || formatId == "best" ->
