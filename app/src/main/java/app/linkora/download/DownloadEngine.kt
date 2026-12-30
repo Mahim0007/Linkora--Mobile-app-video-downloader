@@ -1,13 +1,9 @@
 package app.linkora.download
 
-import android.content.ContentValues
 import android.content.Context
-import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.os.Build
 import android.os.Environment
-import android.provider.MediaStore
 import app.linkora.data.Db
 import app.linkora.data.DownloadItem
 import app.linkora.data.DownloadState
@@ -61,6 +57,13 @@ class DownloadEngine(
     private val _speeds = MutableStateFlow<Map<Long, Long>>(emptyMap())
     val speeds: StateFlow<Map<Long, Long>> = _speeds
 
+    // Items tapped but with no bytes yet (engine preparing): the UI
+    // shows "Starting..." instantly instead of a dead 0% / queue label.
+    private val _starting = MutableStateFlow<Set<Long>>(emptySet())
+    val starting: StateFlow<Set<Long>> = _starting
+    private fun markStarting(id: Long) { _starting.update { it + id } }
+    private fun clearStarting(id: Long) { _starting.update { it - id } }
+
     private val parallel: Int
         get() {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE)
@@ -102,6 +105,7 @@ class DownloadEngine(
             formatId = format.formatId,
         )
         val id = db.insert(item)
+        markStarting(id)
         refresh()
         DownloadService.start(context)
         launch(id)
@@ -134,6 +138,7 @@ class DownloadEngine(
             formatId = "",
         )
         val id = db.insert(item)
+        markStarting(id)
         refresh()
         DownloadService.start(context)
         launch(id)
@@ -141,6 +146,7 @@ class DownloadEngine(
     }
 
     fun pause(id: Long) {
+        clearStarting(id)
         paused += id
         // On-device: destroy yt-dlp process; .part stays for --continue resume.
         app.linkora.engine.OnDevice.cancel(id)
@@ -152,6 +158,7 @@ class DownloadEngine(
     }
 
     fun resume(id: Long) {
+        markStarting(id)
         paused -= id
         db.get(id)?.let {
             db.updateProgress(id, it.downloadedBytes, it.totalBytes, DownloadState.QUEUED)
@@ -162,6 +169,7 @@ class DownloadEngine(
     }
 
     fun cancel(id: Long) {
+        clearStarting(id)
         paused -= id
         app.linkora.engine.OnDevice.cancel(id)
         jobs[id]?.cancel()
@@ -184,6 +192,7 @@ class DownloadEngine(
      * the downloaded file stays in Downloads/Linkora on the device.
      */
     fun delete(item: DownloadItem, deleteFile: Boolean = true) {
+        clearStarting(item.id)
         app.linkora.engine.OnDevice.cancel(item.id)
         jobs[item.id]?.cancel()
         if (deleteFile) {
@@ -206,6 +215,7 @@ class DownloadEngine(
                 if (id in paused) return@withPermit
                 runCatching { transfer(id) }
                     .onFailure { e ->
+                        clearStarting(id)
                         if (e is CancellationException) throw e
                         val item = db.get(id) ?: return@onFailure
                         if (item.state != DownloadState.PAUSED &&
@@ -259,6 +269,7 @@ class DownloadEngine(
         var item = db.get(id) ?: return
         if (item.state == DownloadState.DONE) return
         if (prefs.wifiOnly && !onWifi()) {
+            clearStarting(id)
             db.updateProgress(id, item.downloadedBytes, item.totalBytes,
                 DownloadState.PAUSED, "Waiting for Wi-Fi")
             refresh(); return
@@ -318,6 +329,7 @@ class DownloadEngine(
                     val read = input.read(buf)
                     if (read == -1) break
                     out.write(buf, 0, read)
+                    clearStarting(id)
                     downloaded += read
                     val now = System.currentTimeMillis()
                     if (now - lastUi > 300) {   // throttle DB/UI updates
@@ -359,6 +371,7 @@ class DownloadEngine(
         ) { percent ->
             // yt-dlp reports per-stream percent (video, then audio,
             // then merge with none): never let the UI go backwards.
+            if (percent > 0f) clearStarting(item.id)
             if (percent > maxPercent) maxPercent = percent
             val now = System.currentTimeMillis()
             if (now - lastUi > 300) {
@@ -384,81 +397,17 @@ class DownloadEngine(
         finish(item, part, part.length())
     }
 
-    /** Export an already-downloaded file to public Gallery / Music / Downloads. */
-    fun saveToPublicStorage(item: DownloadItem): Boolean {
-        val path = item.filePath ?: return false
-        val file = File(path)
-        if (!file.exists()) return false
-        return runCatching { exportToPublicStorage(file, item); true }.getOrDefault(false)
-    }
-
     private fun finish(item: DownloadItem, part: File, size: Long) {
+        clearStarting(item.id)
         val dest = finalFile(item)
         if (!part.renameTo(dest)) {
             part.copyTo(dest, overwrite = true); part.delete()
-        }
-        if (item.saveToGallery) {
-            runCatching { exportToPublicStorage(dest, item) }
         }
         db.updateFile(item.id, dest.absolutePath, size)
         _speeds.update { it - item.id }
         refresh()
         if (prefs.notifyComplete) {
             DownloadService.notifyComplete(context, item.title)
-        }
-    }
-
-    private fun exportToPublicStorage(source: File, item: DownloadItem) {
-        val mime = when {
-            item.kind == MediaKind.AUDIO && item.ext.equals("m4a", true) -> "audio/mp4"
-            item.kind == MediaKind.AUDIO -> "audio/mpeg"
-            item.ext.equals("webm", true) -> "video/webm"
-            item.ext.equals("mkv", true) -> "video/x-matroska"
-            else -> "video/mp4"
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val isAudio = item.kind == MediaKind.AUDIO
-            val collection = if (isAudio) {
-                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            } else {
-                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            }
-            val relativePath = if (isAudio) {
-                Environment.DIRECTORY_MUSIC + "/Linkora"
-            } else {
-                Environment.DIRECTORY_MOVIES + "/Linkora"
-            }
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, source.name)
-                put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(collection, values) ?: return
-            try {
-                resolver.openOutputStream(uri)?.use { out ->
-                    source.inputStream().use { it.copyTo(out) }
-                }
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-            } catch (e: Exception) {
-                resolver.delete(uri, null, null)
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            val publicDir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                "Linkora",
-            )
-            if (publicDir.exists() || publicDir.mkdirs()) {
-                val target = File(publicDir, source.name)
-                source.copyTo(target, overwrite = true)
-                MediaScannerConnection.scanFile(
-                    context, arrayOf(target.absolutePath), arrayOf(mime), null,
-                )
-            }
         }
     }
 
