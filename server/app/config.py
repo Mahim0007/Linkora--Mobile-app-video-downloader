@@ -29,6 +29,10 @@ def _csv(name: str) -> list[str]:
 class Settings:
     env: str = field(default_factory=lambda: os.environ.get("LINKORA_ENV", "development"))
     secret_key: str = field(default_factory=lambda: os.environ.get("LINKORA_SECRET_KEY", ""))
+    # Optional admin overview (who logged in when / how many devices).
+    # Empty = admin endpoints disabled entirely (404). Set a long random
+    # value in the server .env only; never ship it in the app or repo.
+    admin_token: str = field(default_factory=lambda: os.environ.get("LINKORA_ADMIN_TOKEN", ""))
 
     # Storage / infra
     database_url: str = field(default_factory=lambda: os.environ.get("DATABASE_URL", ""))

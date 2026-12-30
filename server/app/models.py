@@ -22,11 +22,15 @@ class JobRequest(_Strict):
 class RegisterRequest(_Strict):
     email: str = Field(min_length=5, max_length=254)
     password: str = Field(min_length=1, max_length=256)
+    # Optional human-readable device label, e.g. "Xiaomi Redmi Note 13".
+    # Shown in the user's own session list / admin overview only.
+    device_name: str | None = Field(default=None, max_length=128)
 
 
 class LoginRequest(_Strict):
     email: str = Field(min_length=5, max_length=254)
     password: str = Field(min_length=1, max_length=256)
+    device_name: str | None = Field(default=None, max_length=128)
 
 
 class RefreshRequest(_Strict):

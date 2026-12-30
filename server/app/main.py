@@ -106,8 +106,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=settings.cors_origins,  # explicit list, never "*"
-            allow_methods=["GET", "POST"],
-            allow_headers=["Authorization", "Content-Type", "X-Device-Id"],
+            allow_methods=["GET", "POST", "DELETE"],
+            allow_headers=["Authorization", "Content-Type", "X-Device-Id", "X-Session-Id"],
             max_age=600,
         )
 
@@ -286,15 +286,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(422, "Enter a valid email address.")
         return email
 
-    def _issue_tokens(user_id: int, family_id: str | None = None) -> dict:
+    def _user_agent(request: Request) -> str:
+        return request.headers.get("user-agent", "")[:256]
+
+    def _device_name(raw: str | None) -> str | None:
+        if not raw:
+            return None
+        # Strip control characters; the label is display-only.
+        cleaned = "".join(ch for ch in raw if ch.isprintable()).strip()[:128]
+        return cleaned or None
+
+    def _audit(user_id, email, event, request, device_name=None):
+        db.record_login_event(
+            user_id, email, event,
+            ip=_client_ip(request, settings),
+            user_agent=_user_agent(request),
+            device_name=_device_name(device_name),
+        )
+
+    def _issue_tokens(user_id: int, request: Request,
+                      device_name: str | None = None) -> dict:
         refresh = secrets.token_urlsafe(48)
+        family_id = Database.new_family_id()
         db.store_refresh_token(
-            user_id, refresh, family_id or Database.new_family_id(),
-            settings.refresh_token_ttl,
+            user_id, refresh, family_id, settings.refresh_token_ttl,
+            device_name=_device_name(device_name),
+            ip=_client_ip(request, settings),
+            user_agent=_user_agent(request),
         )
         return {
             "access_token": create_access_token(settings.secret_key, user_id, settings.access_token_ttl),
             "refresh_token": refresh,
+            # Lets the app mark "this device" in its session list.
+            "session_id": family_id,
             "token_type": "bearer",
             "expires_in": settings.access_token_ttl,
         }
@@ -311,7 +335,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if user_id is None:
             # Generic message; do not confirm the email is registered.
             raise HTTPException(409, "Could not create account with those details.")
-        return _issue_tokens(user_id)
+        await asyncio.to_thread(
+            _audit, user_id, email, "register", request, payload.device_name
+        )
+        return _issue_tokens(user_id, request, payload.device_name)
 
     @app.post("/api/auth/login")
     async def login(payload: LoginRequest, request: Request):
@@ -328,23 +355,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ok = await asyncio.to_thread(verify_password, payload.password, stored)
         if not user or not ok:
             await login_guard.register_failure(guard_key)
+            await asyncio.to_thread(
+                _audit, int(user["id"]) if user else None, email,
+                "login_failed", request, payload.device_name,
+            )
             raise HTTPException(401, "Invalid email or password.")
         login_guard.register_success(guard_key)
-        return _issue_tokens(int(user["id"]))
+        await asyncio.to_thread(
+            _audit, int(user["id"]), email, "login", request,
+            payload.device_name,
+        )
+        return _issue_tokens(int(user["id"]), request, payload.device_name)
 
     @app.post("/api/auth/refresh")
     async def refresh(payload: RefreshRequest, request: Request):
         enforce_limit(f"refresh:{_client_ip(request, settings)}", 60, 3600)
         new_refresh = secrets.token_urlsafe(48)
-        user_id = await asyncio.to_thread(
+        user_id, info = await asyncio.to_thread(
             db.rotate_refresh_token, payload.refresh_token, new_refresh,
             settings.refresh_token_ttl,
+            _client_ip(request, settings), _user_agent(request),
         )
         if user_id is None:
+            if info and info.get("reused"):
+                # A rotated/revoked token came back: possible theft.
+                await asyncio.to_thread(
+                    _audit, info["user_id"], info["email"], "refresh_reuse",
+                    request, info.get("device_name"),
+                )
             raise HTTPException(401, "Session expired. Sign in again.")
         return {
             "access_token": create_access_token(settings.secret_key, user_id, settings.access_token_ttl),
             "refresh_token": new_refresh,
+            "session_id": info["family_id"] if info else None,
             "token_type": "bearer",
             "expires_in": settings.access_token_ttl,
         }
@@ -352,7 +395,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/auth/logout")
     async def logout(payload: RefreshRequest, request: Request):
         enforce_limit(f"logout:{_client_ip(request, settings)}", 60, 3600)
-        await asyncio.to_thread(db.revoke_refresh_family, payload.refresh_token)
+        info = await asyncio.to_thread(
+            db.revoke_refresh_family, payload.refresh_token
+        )
+        if info:
+            await asyncio.to_thread(
+                _audit, info["user_id"], info["email"], "logout", request,
+                info.get("device_name"),
+            )
         return {"status": "signed_out"}
 
     @app.get("/api/me")
@@ -362,6 +412,65 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if user is None:
             raise HTTPException(401, "Sign in required.")
         return {"id": int(user["id"]), "email": user["email"]}
+
+    @app.get("/api/me/sessions")
+    async def my_sessions(request: Request):
+        """Devices currently signed in to this account."""
+        user_id = require_user_id(request)
+        current = request.headers.get("x-session-id", "")
+        sessions = await asyncio.to_thread(db.list_sessions, user_id)
+        for session in sessions:
+            session["current"] = bool(current) and session["session_id"] == current
+        return {"sessions": sessions, "count": len(sessions)}
+
+    @app.delete("/api/me/sessions/{session_id}")
+    async def revoke_my_session(session_id: str, request: Request):
+        """Log out one of my own devices (by session/family id)."""
+        user_id = require_user_id(request)
+        enforce_limit(f"revoke-session:{user_id}", 30, 3600)
+        revoked = await asyncio.to_thread(db.revoke_session, user_id, session_id)
+        if not revoked:
+            raise HTTPException(404, "Session not found.")
+        user = await asyncio.to_thread(db.get_user_by_id, user_id)
+        if user:
+            await asyncio.to_thread(
+                _audit, user_id, user["email"], "logout", request, None
+            )
+        return {"status": "revoked"}
+
+    @app.get("/api/me/login-history")
+    async def my_login_history(request: Request, limit: int = 50):
+        user_id = require_user_id(request)
+        limit = max(1, min(limit, 200))
+        events = await asyncio.to_thread(db.login_history, user_id, limit)
+        return {"events": events}
+
+    # -- admin (locked; disabled unless LINKORA_ADMIN_TOKEN is set) --------
+    def require_admin(request: Request) -> None:
+        if not settings.admin_token:
+            # Not configured: behave as if the endpoints do not exist.
+            raise HTTPException(404, "Not found.")
+        provided = request.headers.get("x-admin-token", "")
+        if not secrets.compare_digest(provided, settings.admin_token):
+            raise HTTPException(401, "Admin token required.")
+
+    @app.get("/api/admin/overview")
+    async def admin_overview(request: Request):
+        require_admin(request)
+        enforce_limit(f"admin:{_client_ip(request, settings)}", 60, 3600)
+        overview = await asyncio.to_thread(db.admin_overview)
+        overview["recent_logins"] = await asyncio.to_thread(
+            db.recent_login_events, 20
+        )
+        return overview
+
+    @app.get("/api/admin/login-events")
+    async def admin_login_events(request: Request, limit: int = 50):
+        require_admin(request)
+        enforce_limit(f"admin:{_client_ip(request, settings)}", 60, 3600)
+        limit = max(1, min(limit, 200))
+        events = await asyncio.to_thread(db.recent_login_events, limit)
+        return {"events": events}
 
     return app
 
