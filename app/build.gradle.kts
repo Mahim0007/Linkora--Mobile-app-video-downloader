@@ -6,12 +6,12 @@ plugins {
 
 android {
     namespace = "app.linkora"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "app.linkora"
         minSdk = 24
-        targetSdk = 34
+        targetSdk = 35
         versionCode = 1
         versionName = "1.0"
         // Only ship the ABIs real phones use -> smaller APK
