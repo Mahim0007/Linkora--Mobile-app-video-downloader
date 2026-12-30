@@ -28,7 +28,7 @@ class LinkoraApp : Application(), ImageLoaderFactory {
         // On-device yt-dlp engine: init + weekly update off main thread.
         Thread {
             runCatching {
-                app.linkora.engine.OnDevice.ensureInit(this)
+                app.linkora.engine.OnDevice.preWarm(this)
                 app.linkora.engine.OnDevice.updateIfStale(this)
             }
         }.start()
