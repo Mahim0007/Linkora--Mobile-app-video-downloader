@@ -67,7 +67,6 @@ import app.linkora.data.MediaKind
 import app.linkora.data.Platform
 import app.linkora.data.ResolvedMedia
 import app.linkora.data.formatBytes
-import app.linkora.data.pickPreferredFormat
 import app.linkora.data.youtubeThumbnailUrl
 import app.linkora.data.formatDuration
 import app.linkora.net.PlaylistInfo
@@ -79,7 +78,12 @@ import app.linkora.theme.LocalLinkoraColors
 
 sealed class HomeState {
     data object Idle : HomeState()
-    data object Loading : HomeState()
+    data class Loading(
+        val url: String = "",
+        val previewTitle: String? = null,
+        val previewAuthor: String? = null,
+        val previewThumb: String? = null,
+    ) : HomeState()
     data class Ready(val media: ResolvedMedia, val fromClipboard: Boolean) : HomeState()
     data class PlaylistReady(val playlist: PlaylistInfo) : HomeState()
     data class Failed(val kind: ResolveResult.Kind, val message: String) : HomeState()
@@ -93,9 +97,7 @@ fun HomeScreen(
     onPaste: () -> Unit,
     onClear: () -> Unit,
     onResolve: (String) -> Unit,
-    onDownload: (ResolvedMedia, FormatOption, Boolean) -> Unit,
-    defaultQuality: String = "1080p MP4",
-    defaultAudio: String = "MP3 320k",
+    onDownload: (ResolvedMedia, FormatOption) -> Unit,
     recent: List<DownloadItem>,
     onOpenLibrary: () -> Unit,
     onOpenProfile: () -> Unit,
@@ -222,7 +224,7 @@ fun HomeScreen(
                     }
                 }
             }
-            is HomeState.Loading -> item { LoadingCard() }
+            is HomeState.Loading -> item { LoadingCard(s) }
             is HomeState.Failed -> item {
                 ErrorCard(s.kind, s.message, onRetry = { onResolve(linkText) }, onClear = onClear)
             }
@@ -258,10 +260,8 @@ fun HomeScreen(
             is HomeState.Ready -> item {
                 MediaCard(
                     media = s.media, fromClipboard = s.fromClipboard,
-                    defaultQuality = defaultQuality,
-                    defaultAudio = defaultAudio,
                     onClose = onClear,
-                    onQuickDownload = { format -> onDownload(s.media, format, true) },
+                    onQuickDownload = { format -> onDownload(s.media, format) },
                     onMoreFormats = { sheetFor = s.media },
                 )
             }
@@ -373,13 +373,8 @@ fun HomeScreen(
     sheetFor?.let { media ->
         FormatSheet(
             media = media,
-            defaultQuality = defaultQuality,
-            defaultAudio = defaultAudio,
             onDismiss = { sheetFor = null },
-            onDownload = { format, saveToGallery ->
-                sheetFor = null
-                onDownload(media, format, saveToGallery)
-            },
+            onDownload = { format -> sheetFor = null; onDownload(media, format) },
         )
     }
     playlistSheet?.let { playlist ->
@@ -409,17 +404,14 @@ private fun IconCircle(icon: androidx.compose.ui.graphics.vector.ImageVector, on
 private fun MediaCard(
     media: ResolvedMedia,
     fromClipboard: Boolean,
-    defaultQuality: String,
-    defaultAudio: String,
     onClose: () -> Unit,
     onQuickDownload: (FormatOption) -> Unit,
     onMoreFormats: () -> Unit,
 ) {
     val c = LocalLinkoraColors.current
     var kind by remember(media.url) { mutableStateOf(MediaKind.VIDEO) }
-    val bestVideo = pickPreferredFormat(media.formats, MediaKind.VIDEO, defaultQuality, defaultAudio)
-    val bestAudio = pickPreferredFormat(media.formats, MediaKind.AUDIO, defaultQuality, defaultAudio)
-    val best = if (kind == MediaKind.VIDEO) bestVideo else bestAudio
+    val best = media.formats.firstOrNull { it.kind == kind && it.recommended }
+        ?: media.formats.firstOrNull { it.kind == kind }
 
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(c.surface)
@@ -473,10 +465,7 @@ private fun MediaCard(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.raised)
                 .padding(5.dp),
         ) {
-            listOf(
-                MediaKind.VIDEO to (bestVideo?.let { "Video · ${it.label}" } ?: "Video"),
-                MediaKind.AUDIO to (bestAudio?.let { "Audio · ${it.ext.uppercase()}" } ?: "Audio MP3"),
-            )
+            listOf(MediaKind.VIDEO to "Video 1080p", MediaKind.AUDIO to "Audio MP3")
                 .forEach { (k, label) ->
                     val selected = kind == k
                     Box(
@@ -486,8 +475,7 @@ private fun MediaCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(label, fontSize = 14.5.sp, fontWeight = FontWeight.Bold,
-                            color = if (selected) c.ink else c.secondaryInk,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            color = if (selected) c.ink else c.secondaryInk)
                     }
                 }
         }
@@ -495,8 +483,7 @@ private fun MediaCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
                 PrimaryButton(
-                    text = if (kind == MediaKind.VIDEO) "Download video"
-                           else "Download ${bestAudio?.ext?.uppercase() ?: "audio"}",
+                    text = if (kind == MediaKind.VIDEO) "Download video" else "Download audio MP3",
                     enabled = best != null,
                 ) { best?.let(onQuickDownload) }
             }
@@ -514,18 +501,14 @@ private fun MediaCard(
 @Composable
 fun FormatSheet(
     media: ResolvedMedia,
-    defaultQuality: String = "1080p MP4",
-    defaultAudio: String = "MP3 320k",
     onDismiss: () -> Unit,
-    onDownload: (FormatOption, Boolean) -> Unit,
+    onDownload: (FormatOption) -> Unit,
 ) {
     val c = LocalLinkoraColors.current
     var kind by remember { mutableStateOf(MediaKind.VIDEO) }
     var selected by remember {
-        mutableStateOf(
-            pickPreferredFormat(media.formats, MediaKind.VIDEO, defaultQuality, defaultAudio)
-                ?: media.formats.firstOrNull()
-        )
+        mutableStateOf(media.formats.firstOrNull { it.recommended && it.kind == MediaKind.VIDEO }
+            ?: media.formats.firstOrNull())
     }
     var saveToGallery by remember { mutableStateOf(true) }
 
@@ -562,9 +545,8 @@ fun FormatSheet(
                                 .background(if (sel) c.surface else Color.Transparent)
                                 .clickable {
                                     kind = k
-                                    selected = pickPreferredFormat(
-                                        media.formats, k, defaultQuality, defaultAudio
-                                    )
+                                    selected = media.formats.firstOrNull { it.kind == k && it.recommended }
+                                        ?: media.formats.firstOrNull { it.kind == k }
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -623,13 +605,13 @@ fun FormatSheet(
                     "Download ${it.label} · ${formatBytes(it.sizeBytes)}"
                 } ?: "Download",
                 enabled = selected != null,
-            ) { selected?.let { onDownload(it, saveToGallery) } }
+            ) { selected?.let(onDownload) }
         }
     }
 }
 
 @Composable
-private fun LoadingCard() {
+private fun LoadingCard(state: HomeState.Loading = HomeState.Loading()) {
     val c = LocalLinkoraColors.current
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(c.surface)
@@ -644,14 +626,29 @@ private fun LoadingCard() {
             Text("Resolving streams", color = c.mutedInk, fontSize = 12.5.sp)
         }
         Spacer(Modifier.height(16.dp))
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-            .clip(RoundedCornerShape(18.dp)).background(c.raised))
+        val thumb = state.previewThumb ?: youtubeThumbnailUrl(state.url)
+        if (thumb != null) {
+            Thumb(thumb, MediaKind.VIDEO,
+                Modifier.fillMaxWidth().aspectRatio(16f / 9f), corner = 18)
+        } else {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(18.dp)).background(c.raised))
+        }
         Spacer(Modifier.height(14.dp))
-        Box(Modifier.fillMaxWidth(0.8f).height(16.dp)
-            .clip(RoundedCornerShape(8.dp)).background(c.raised))
-        Spacer(Modifier.height(8.dp))
-        Box(Modifier.fillMaxWidth(0.5f).height(14.dp)
-            .clip(RoundedCornerShape(7.dp)).background(c.raised))
+        if (!state.previewTitle.isNullOrBlank()) {
+            Text(state.previewTitle, color = c.ink, fontWeight = FontWeight.Bold,
+                fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (!state.previewAuthor.isNullOrBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(state.previewAuthor, color = c.secondaryInk, fontSize = 13.sp)
+            }
+        } else {
+            Box(Modifier.fillMaxWidth(0.8f).height(16.dp)
+                .clip(RoundedCornerShape(8.dp)).background(c.raised))
+            Spacer(Modifier.height(8.dp))
+            Box(Modifier.fillMaxWidth(0.5f).height(14.dp)
+                .clip(RoundedCornerShape(7.dp)).background(c.raised))
+        }
         Spacer(Modifier.height(14.dp))
         Text("Checking 4K / 1080p video and 320 kbps audio tracks",
             color = c.secondaryInk, fontSize = 12.5.sp)
