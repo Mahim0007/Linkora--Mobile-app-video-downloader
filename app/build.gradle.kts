@@ -23,7 +23,11 @@ android {
             ?: "482400356131-n6vgckr07cl6dtqjp25ei8csudbtfg0u.apps.googleusercontent.com"
         buildConfigField("String", "GOOGLE_CLIENT_ID", "\"$googleClientId\"")
         // Only ship the ABIs real phones use -> smaller APK
-        ndk { abiFilters += listOf("arm64-v8a") }
+        ndk {
+            // Emulator CI passes -PtestAbi=x86_64 so the release APK can
+            // be launch-tested; real releases stay arm64-v8a only.
+            abiFilters += listOf((findProperty("testAbi") as String?) ?: "arm64-v8a")
+        }
     }
 
     signingConfigs {
