@@ -82,6 +82,7 @@ private enum class LibrarySort(val label: String) {
 fun LibraryScreen(
     items: List<DownloadItem>,
     speeds: Map<Long, Long>,
+    startingIds: Set<Long> = emptySet(),
     onPlay: (DownloadItem) -> Unit,
     onPause: (Long) -> Unit,
     onResume: (Long) -> Unit,
@@ -370,6 +371,7 @@ fun LibraryScreen(
         items(active, key = { it.id }) { item ->
             ActiveDownloadCard(
                 item = item, speed = speeds[item.id] ?: 0,
+                starting = item.id in startingIds,
                 onClick = { downloadingFor = item },
                 onPause = { onPause(item.id) },
                 onResume = { onResume(item.id) },
@@ -466,6 +468,7 @@ fun LibraryScreen(
                         it.state == DownloadState.PAUSED)
             },
             speed = speeds[live.id] ?: 0,
+            starting = live.id in startingIds,
             onDismiss = { downloadingFor = null },
             onPause = { onPause(live.id) },
             onResume = { onResume(live.id) },
@@ -558,6 +561,7 @@ private fun EmptyLibrary(onPasteLink: () -> Unit) {
 @Composable
 private fun ActiveDownloadCard(
     item: DownloadItem, speed: Long,
+    starting: Boolean = false,
     onClick: () -> Unit, onPause: () -> Unit, onResume: () -> Unit,
 ) {
     val c = LocalLinkoraColors.current
@@ -578,9 +582,10 @@ private fun ActiveDownloadCard(
                         color = c.secondaryInk, fontSize = 12.5.sp,
                     )
                     Text(
-                        when (item.state) {
-                            DownloadState.DOWNLOADING -> "Saving"
-                            DownloadState.PAUSED -> "Paused"
+                        when {
+                            starting -> "Starting\u2026"
+                            item.state == DownloadState.DOWNLOADING -> "Saving"
+                            item.state == DownloadState.PAUSED -> "Paused"
                             else -> "Waiting in queue"
                         },
                         color = c.accent, fontSize = 12.5.sp,
@@ -603,15 +608,25 @@ private fun ActiveDownloadCard(
             }
         }
         Spacer(Modifier.height(12.dp))
-        LinearProgressIndicator(
-            progress = { item.progress },
-            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-            color = c.accent, trackColor = c.raised,
-        )
+        if (starting) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(6.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                color = c.accent, trackColor = c.raised,
+            )
+        } else {
+            LinearProgressIndicator(
+                progress = { item.progress },
+                modifier = Modifier.fillMaxWidth().height(6.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                color = c.accent, trackColor = c.raised,
+            )
+        }
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
-                "${figmaBytes(item.downloadedBytes)} / ${figmaBytes(item.totalBytes)}" +
+                if (starting) "Preparing streams\u2026"
+                else "${figmaBytes(item.downloadedBytes)} / ${figmaBytes(item.totalBytes)}" +
                     " (${(item.progress * 100).toInt()}%)",
                 color = c.secondaryInk, fontSize = 12.5.sp, fontFamily = MonoFont,
             )
@@ -632,6 +647,7 @@ private fun DownloadingSheet(
     item: DownloadItem,
     queue: List<DownloadItem>,
     speed: Long,
+    starting: Boolean = false,
     onDismiss: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
@@ -650,7 +666,8 @@ private fun DownloadingSheet(
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically) {
-                Text("Active download", color = c.ink, fontWeight = FontWeight.Bold,
+                Text(if (starting) "Starting download\u2026" else "Active download",
+                    color = c.ink, fontWeight = FontWeight.Bold,
                     fontSize = 18.sp)
                 if (queue.isNotEmpty()) {
                     Text(
