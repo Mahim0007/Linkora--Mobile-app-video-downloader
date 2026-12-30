@@ -104,6 +104,7 @@ fun LibraryScreen(
     var selecting by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var confirmDeleteSelected by remember { mutableStateOf(false) }
+    var confirmDeleteItem by remember { mutableStateOf<DownloadItem?>(null) }
 
     // Keep selection honest as items change underneath (download finishes,
     // item deleted elsewhere); leave select mode when nothing is saved.
@@ -375,6 +376,7 @@ fun LibraryScreen(
                 onClick = { downloadingFor = item },
                 onPause = { onPause(item.id) },
                 onResume = { onResume(item.id) },
+                onDelete = { confirmDeleteItem = item },
             )
         }
         if (saved.isNotEmpty()) {
@@ -440,6 +442,10 @@ fun LibraryScreen(
                 DownloadRow(item, onClick = { onResume(item.id) }) {
                     Icon(Icons.Filled.Refresh, "Retry", tint = c.accent,
                         modifier = Modifier.size(22.dp).clickable { onResume(item.id) })
+                    Spacer(Modifier.width(10.dp))
+                    Icon(Icons.Filled.Delete, "Delete download", tint = c.accent,
+                        modifier = Modifier.size(22.dp)
+                            .clickable { confirmDeleteItem = item })
                 }
             }
         }
@@ -473,12 +479,26 @@ fun LibraryScreen(
             onPause = { onPause(live.id) },
             onResume = { onResume(live.id) },
             onCancel = { downloadingFor = null; onCancel(live.id) },
+            onDelete = { target ->
+                if (target.id == live.id) downloadingFor = null
+                onDelete(target, true)
+            },
             onClearQueue = {
                 items.filter {
                     it.id != live.id &&
                         (it.state == DownloadState.QUEUED ||
                             it.state == DownloadState.PAUSED)
                 }.forEach { onCancel(it.id) }
+            },
+        )
+    }
+    confirmDeleteItem?.let { item ->
+        DeleteDownloadDialog(
+            item = item,
+            onDismiss = { confirmDeleteItem = null },
+            onConfirm = {
+                confirmDeleteItem = null
+                onDelete(item, true)
             },
         )
     }
@@ -563,6 +583,7 @@ private fun ActiveDownloadCard(
     item: DownloadItem, speed: Long,
     starting: Boolean = false,
     onClick: () -> Unit, onPause: () -> Unit, onResume: () -> Unit,
+    onDelete: () -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
     Column(
@@ -605,6 +626,16 @@ private fun ActiveDownloadCard(
                     else Icons.Filled.PlayArrow,
                     contentDescription = "Pause or resume", tint = c.ink,
                 )
+            }
+            Spacer(Modifier.width(8.dp))
+            // Paused/queued downloads must be deletable, not only
+            // resumable: 3-dot opens delete confirmation.
+            Box(
+                Modifier.size(44.dp).clip(RoundedCornerShape(13.dp)).background(c.raised)
+                    .clickable { onDelete() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.MoreVert, "Delete download", tint = c.accent)
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -653,8 +684,10 @@ private fun DownloadingSheet(
     onResume: () -> Unit,
     onCancel: () -> Unit,
     onClearQueue: () -> Unit = {},
+    onDelete: (DownloadItem) -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
+    var confirmDelete by remember { mutableStateOf<DownloadItem?>(null) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -740,6 +773,22 @@ private fun DownloadingSheet(
                         fontSize = 15.5.sp)
                 }
             }
+            Spacer(Modifier.height(12.dp))
+            // Delete removes the download, its partial file and its
+            // history entry (works paused, queued or downloading).
+            Row(
+                Modifier.fillMaxWidth().height(54.dp).clip(RoundedCornerShape(16.dp))
+                    .background(c.accentSoft)
+                    .clickable { confirmDelete = item },
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Delete, null, tint = c.accent,
+                    modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Delete download", color = c.accent,
+                    fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
+            }
             if (queue.isNotEmpty()) {
                 Spacer(Modifier.height(22.dp))
                 SectionTitle("Up next in queue", "Clear all", c.accent) { onClearQueue() }
@@ -763,11 +812,53 @@ private fun DownloadingSheet(
                                     else c.secondaryInk,
                             fontSize = 12.sp, fontWeight = FontWeight.Bold,
                         )
+                        Spacer(Modifier.width(10.dp))
+                        Icon(Icons.Filled.Delete, "Delete queued download",
+                            tint = c.accent, modifier = Modifier.size(20.dp)
+                                .clickable { confirmDelete = q })
                     }
                 }
             }
         }
     }
+    confirmDelete?.let { target ->
+        DeleteDownloadDialog(
+            item = target,
+            onDismiss = { confirmDelete = null },
+            onConfirm = {
+                confirmDelete = null
+                onDelete(target)
+            },
+        )
+    }
+}
+
+@Composable
+private fun DeleteDownloadDialog(
+    item: DownloadItem,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val c = LocalLinkoraColors.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete this download?") },
+        text = {
+            Text(
+                "\"${item.title}\" will be removed from Linkora and " +
+                    "its partial file deleted from this phone. " +
+                    "It cannot be resumed after deleting."
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text("Delete", color = c.accent, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Keep") }
+        },
+    )
 }
 
 @Composable
