@@ -48,6 +48,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import app.linkora.data.DownloadItem
 import app.linkora.data.DownloadState
+import app.linkora.data.MediaKind
 import app.linkora.data.Platform
 import app.linkora.download.DownloadService
 import app.linkora.net.ResolveResult
@@ -244,6 +245,39 @@ private fun LinkoraRoot(
             context.startActivity(Intent.createChooser(intent, "Share file"))
         }
 
+        fun openWithItem(item: DownloadItem) {
+            val path = item.filePath
+            val file = path?.let { File(it) }
+            if (file == null || !file.exists()) {
+                Toast.makeText(context, "File not found on device",
+                    Toast.LENGTH_SHORT).show()
+                return
+            }
+            val uri: Uri = FileProvider.getUriForFile(
+                context, "app.linkora.fileprovider", file
+            )
+            val mime = when {
+                item.kind == MediaKind.AUDIO -> "audio/*"
+                item.ext.equals("mp4", true) -> "video/mp4"
+                item.ext.equals("mkv", true) -> "video/x-matroska"
+                item.ext.equals("webm", true) -> "video/webm"
+                else -> "video/*"
+            }
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            try {
+                context.startActivity(Intent.createChooser(intent, "Open with"))
+            } catch (e: android.content.ActivityNotFoundException) {
+                Toast.makeText(
+                    context,
+                    "No other player found on this phone",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+
         when (screen) {
             Screen.SPLASH -> SplashScreen()
             Screen.ONBOARDING -> OnboardingScreen(
@@ -405,6 +439,16 @@ private fun LinkoraRoot(
                                 app.prefs.themeMode = themeMode
                             },
                             onPlayItem = { playing = it; tab = Tab.PLAYER },
+                            onShareItem = { shareItem(it) },
+                            onOpenWithItem = { openWithItem(it) },
+                            onDeleteItem = { item, deleteFile ->
+                                app.engine.delete(item, deleteFile)
+                            },
+                            onRenameItem = { id, name -> app.engine.rename(id, name) },
+                            onToggleFavoriteItem = { item ->
+                                app.db.setFavorite(item.id, !item.favorite)
+                                app.engine.refresh()
+                            },
                             hasServer = app.api.hasServer,
                             onSearch = { app.api.search(it) },
                             onQueuePlaylist = { playlist, entries, kind ->
@@ -433,7 +477,8 @@ private fun LinkoraRoot(
                             onPause = { app.engine.pause(it) },
                             onResume = { app.engine.resume(it) },
                             onCancel = { app.engine.cancel(it) },
-                            onDelete = { app.engine.delete(it) },
+                            onDelete = { item, deleteFile -> app.engine.delete(item, deleteFile) },
+                            onOpenWith = { openWithItem(it) },
                             onRename = { id, name -> app.engine.rename(id, name) },
                             onShare = { shareItem(it) },
                             onPasteLink = { tab = Tab.GRAB },
@@ -447,6 +492,7 @@ private fun LinkoraRoot(
                             queue = doneItems,
                             onBack = { tab = Tab.LIBRARY },
                             onShare = { shareItem(it) },
+                            onOpenWith = { openWithItem(it) },
                             onNext = { playing = it },
                         )
                     }
