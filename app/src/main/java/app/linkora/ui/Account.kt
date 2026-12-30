@@ -47,6 +47,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +60,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.credentials.CredentialManager
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import app.linkora.data.Prefs
 import app.linkora.net.AccountActivity
 import app.linkora.net.ForgotResult
@@ -85,14 +94,94 @@ fun AuthScreen(
     },
     /** BuildConfig.GOOGLE_CLIENT_ID; empty = Google sign-in not set up. */
     googleClientId: String = "",
+    /** Exchange a Google ID token for a Linkora session; returns email. */
+    onGoogleLogin: suspend (String) -> Result<String> = {
+        Result.failure(IllegalStateException(
+            "Google sign-in needs the Linkora server."))
+    },
+    onGoogleSignedIn: (String) -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
     var create by remember { mutableStateOf(false) }
     var showForgot by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     var email by remember { mutableStateOf("") }
+    var confirmEmail by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
+    var showConfirmPassword by remember { mutableStateOf(false) }
+    var googleBusy by remember { mutableStateOf(false) }
+    var googleError by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    // Create-account validation: emails must match (trimmed,
+    // case-insensitive), passwords must match and be >= 10 chars.
+    val emailsMatch = email.trim().equals(confirmEmail.trim(), ignoreCase = true)
+    val passwordsMatch = password == confirmPassword
+    val emailMismatch = create && confirmEmail.isNotEmpty() && !emailsMatch
+    val passwordMismatch = create && confirmPassword.isNotEmpty() && !passwordsMatch
+    val passwordTooShort = create && password.isNotEmpty() && password.length < 10
+    val formValid = if (create) {
+        email.trim().contains("@") && emailsMatch &&
+            password.length >= 10 && passwordsMatch
+    } else {
+        email.trim().contains("@") && password.length >= 10
+    }
+
+    fun signInWithGoogle() {
+        if (googleBusy || busy) return
+        if (googleClientId.isBlank()) {
+            // Honest state: no OAuth client ID baked into this build yet
+            // (see README "Google sign-in"). Never fake a success.
+            googleError = "Google sign-in isn't set up yet. " +
+                "It needs a Google OAuth client ID — see the project README."
+            return
+        }
+        googleError = null
+        googleBusy = true
+        scope.launch {
+            try {
+                val option = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setServerClientId(googleClientId)
+                    .setAutoSelectEnabled(false)
+                    .build()
+                val request = GetCredentialRequest.Builder()
+                    .addCredentialOption(option)
+                    .build()
+                val response = CredentialManager.create(context)
+                    .getCredential(context, request)
+                val credential = response.credential
+                if (credential.type !=
+                    GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                    googleError = "Google sign-in failed. Try again."
+                    return@launch
+                }
+                val idToken = GoogleIdTokenCredential
+                    .createFrom(credential.data).idToken
+                onGoogleLogin(idToken)
+                    .onSuccess { mail -> onGoogleSignedIn(mail) }
+                    .onFailure {
+                        googleError = it.message
+                            ?: "Google sign-in failed. Try again."
+                    }
+            } catch (e: GetCredentialCancellationException) {
+                googleError = "Google sign-in cancelled."
+            } catch (e: NoCredentialException) {
+                googleError = "No Google account found on this device. " +
+                    "Add one in Android Settings, then try again."
+            } catch (e: GoogleIdTokenParsingException) {
+                googleError = "Google sign-in failed. Try again."
+            } catch (e: GetCredentialException) {
+                googleError = "Google sign-in isn't available on this " +
+                    "device right now. Try email sign-in instead."
+            } finally {
+                googleBusy = false
+            }
+        }
+    }
 
     LazyColumn(
         Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 22.dp),
@@ -106,12 +195,20 @@ fun AuthScreen(
                 Wordmark()
             }
             Spacer(Modifier.height(30.dp))
-            Text("Sign in to your account", color = c.ink, fontSize = 27.sp,
+            Text(
+                if (create) "Create your account"
+                else "Sign in to your account",
+                color = c.ink, fontSize = 27.sp,
                 fontWeight = FontWeight.ExtraBold)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Manage your signed-in devices and login activity. " +
-                    "Downloads and history always stay on this phone.",
+                if (create)
+                    "One account for your devices and login activity. " +
+                        "Downloading works without an account too, and " +
+                        "history always stays on this phone."
+                else
+                    "Manage your signed-in devices and login activity. " +
+                        "Downloads and history always stay on this phone.",
                 color = c.secondaryInk, fontSize = 14.5.sp)
             Spacer(Modifier.height(24.dp))
             Row(
@@ -141,6 +238,25 @@ fun AuthScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
             )
+            if (create) {
+                Spacer(Modifier.height(18.dp))
+                Text("Confirm email", color = c.ink,
+                    fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = confirmEmail,
+                    onValueChange = { confirmEmail = it }, singleLine = true,
+                    placeholder = { Text("you@example.com") },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Email),
+                    isError = emailMismatch,
+                    supportingText = if (emailMismatch) {
+                        { Text("Emails don't match", color = c.accent) }
+                    } else null,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                )
+            }
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Password", color = c.ink, fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -163,9 +279,47 @@ fun AuthScreen(
                         modifier = Modifier.clickable { showPassword = !showPassword },
                     )
                 },
+                isError = passwordTooShort,
+                supportingText = if (passwordTooShort) {
+                    { Text("Use at least 10 characters", color = c.accent) }
+                } else null,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
             )
+            if (create) {
+                Spacer(Modifier.height(18.dp))
+                Text("Confirm password", color = c.ink,
+                    fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = { confirmPassword = it }, singleLine = true,
+                    placeholder = { Text("••••••••••") },
+                    visualTransformation = if (showConfirmPassword)
+                        VisualTransformation.None
+                    else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        Icon(
+                            if (showConfirmPassword)
+                                Icons.Filled.VisibilityOff
+                            else Icons.Filled.Visibility,
+                            contentDescription = "Show confirm password",
+                            tint = c.secondaryInk,
+                            modifier = Modifier.clickable {
+                                showConfirmPassword = !showConfirmPassword
+                            },
+                        )
+                    },
+                    isError = passwordMismatch,
+                    supportingText = if (passwordMismatch) {
+                        { Text("Passwords don't match", color = c.accent) }
+                    } else null,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                )
+            }
             if (notice != null) {
                 Spacer(Modifier.height(12.dp))
                 Text(notice!!, color = c.success, fontSize = 13.5.sp,
@@ -183,7 +337,7 @@ fun AuthScreen(
             } else {
                 PrimaryButton(
                     text = if (create) "Create account" else "Sign in",
-                    enabled = email.contains("@") && password.length >= 10,
+                    enabled = formValid && !googleBusy,
                 ) { onAuth(create, email.trim(), password) }
             }
             Spacer(Modifier.height(18.dp))
@@ -200,35 +354,56 @@ fun AuthScreen(
                         fontSize = 15.5.sp)
                 }
             }
-            Spacer(Modifier.height(14.dp))
-            // Google sign-in: the server endpoint + Api.googleLogin are
-            // ready, but the Credential Manager flow is only enabled once
-            // an OAuth client ID is configured (see README). Until then
-            // the button is honestly disabled — never a dead tap.
+            Spacer(Modifier.height(20.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f).height(1.dp).background(c.border))
+                Text("  or  ", color = c.mutedInk, fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold)
+                Box(Modifier.weight(1f).height(1.dp).background(c.border))
+            }
+            Spacer(Modifier.height(20.dp))
+            // Google sign-in via Credential Manager, exchanged with the
+            // server at /api/auth/google. Needs BuildConfig.GOOGLE_CLIENT_ID
+            // (OAuth web client ID, see README); without it the tap
+            // explains the missing setup instead of faking success.
             Box(
                 Modifier.fillMaxWidth().height(56.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .border(1.5.dp, c.border, RoundedCornerShape(16.dp)),
+                    .background(c.surface)
+                    .border(1.5.dp, c.border, RoundedCornerShape(16.dp))
+                    .clickable(enabled = !googleBusy && !busy) {
+                        signInWithGoogle()
+                    },
                 contentAlignment = Alignment.Center,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(24.dp).clip(CircleShape)
-                            .background(c.raised),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("G", color = c.secondaryInk,
-                            fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                if (googleBusy) {
+                    CircularProgressIndicator(
+                        color = c.accent, modifier = Modifier.size(24.dp))
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(26.dp).clip(CircleShape)
+                                .background(Color.White)
+                                .border(1.dp, c.border, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("G", color = Color(0xFF4285F4),
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 15.sp)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text("Continue with Google", color = c.ink,
+                            fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
                     }
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        if (googleClientId.isEmpty())
-                            "Google sign-in coming soon"
-                        else "Google sign-in — finishing setup",
-                        color = c.mutedInk, fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                    )
                 }
+            }
+            if (googleError != null) {
+                Spacer(Modifier.height(12.dp))
+                Text(googleError!!, color = c.accent, fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(16.dp))
             Text(
