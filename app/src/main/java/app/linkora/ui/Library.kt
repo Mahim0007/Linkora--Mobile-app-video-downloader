@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -83,7 +84,8 @@ fun LibraryScreen(
     onPause: (Long) -> Unit,
     onResume: (Long) -> Unit,
     onCancel: (Long) -> Unit,
-    onDelete: (DownloadItem) -> Unit,
+    onDelete: (DownloadItem, Boolean) -> Unit,
+    onOpenWith: (DownloadItem) -> Unit = {},
     onRename: (Long, String) -> Unit,
     onShare: (DownloadItem) -> Unit,
     onPasteLink: () -> Unit,
@@ -402,8 +404,9 @@ fun LibraryScreen(
             onDismiss = { optionsFor = null },
             onPlay = { optionsFor = null; onPlay(item) },
             onShare = { optionsFor = null; onShare(item) },
+            onOpenWith = { optionsFor = null; onOpenWith(item) },
             onRename = { name -> onRename(item.id, name) },
-            onDelete = { optionsFor = null; onDelete(item) },
+            onDelete = { deleteFile -> optionsFor = null; onDelete(item, deleteFile) },
             onToggleFavorite = { optionsFor = null; onToggleFavorite(item) },
         )
     }
@@ -423,31 +426,41 @@ fun LibraryScreen(
     }
     if (confirmDeleteSelected) {
         val selectedItems = saved.filter { it.id in selectedIds }
+        val count = selectedItems.size
+        val noun = if (count == 1) "file" else "files"
         AlertDialog(
             onDismissRequest = { confirmDeleteSelected = false },
-            title = {
-                Text(
-                    "Delete ${selectedItems.size} " +
-                        if (selectedItems.size == 1) "file?" else "files?"
-                )
-            },
+            title = { Text("Delete $count $noun?") },
             text = {
-                Text(
-                    "The selected ${selectedItems.size} saved " +
-                        (if (selectedItems.size == 1) "file" else "files") +
-                        " (${formatBytes(selectedItems.sumOf { it.totalBytes })}) " +
-                        "will be permanently removed from Linkora and device storage."
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDeleteSelected = false
-                    selectedItems.forEach { onDelete(it) }
-                    exitSelecting()
-                }) {
-                    Text("Delete", color = c.accent, fontWeight = FontWeight.Bold)
+                Column {
+                    Text(
+                        "Choose how to delete the selected $count $noun " +
+                            "(${formatBytes(selectedItems.sumOf { it.totalBytes })}):"
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    DeleteChoiceRow(
+                        "Delete from this app",
+                        "Removes them from Linkora history only. " +
+                            "Files stay on your device.",
+                    ) {
+                        confirmDeleteSelected = false
+                        selectedItems.forEach { onDelete(it, false) }
+                        exitSelecting()
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    DeleteChoiceRow(
+                        "Delete from device",
+                        "Permanently deletes the files from device " +
+                            "storage and from Linkora.",
+                        danger = true,
+                    ) {
+                        confirmDeleteSelected = false
+                        selectedItems.forEach { onDelete(it, true) }
+                        exitSelecting()
+                    }
                 }
             },
+            confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { confirmDeleteSelected = false }) {
                     Text("Cancel")
@@ -692,13 +705,14 @@ private fun StatBox(modifier: Modifier, value: String, label: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FileOptionsSheet(
+fun FileOptionsSheet(
     item: DownloadItem,
     onDismiss: () -> Unit,
     onPlay: () -> Unit,
     onShare: () -> Unit,
+    onOpenWith: () -> Unit = {},
     onRename: (String) -> Unit,
-    onDelete: () -> Unit,
+    onDelete: (Boolean) -> Unit,
     onToggleFavorite: () -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
@@ -730,6 +744,10 @@ private fun FileOptionsSheet(
             OptionRow(Icons.Filled.PlayArrow,
                 if (item.kind == MediaKind.AUDIO) "Play audio" else "Play video",
                 "Open in Linkora Studio Player") { onPlay() }
+            OptionRow(Icons.Filled.OpenInNew, "Open with",
+                if (item.kind == MediaKind.AUDIO)
+                    "Play in another music player on this phone"
+                else "Play in another video player on this phone") { onOpenWith() }
             OptionRow(Icons.Filled.Share, "Share file", "WhatsApp, Telegram, Files") { onShare() }
             OptionRow(
                 if (item.favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
@@ -751,7 +769,7 @@ private fun FileOptionsSheet(
                 Column {
                     Text("Delete file", color = c.accent, fontWeight = FontWeight.Bold,
                         fontSize = 15.5.sp)
-                    Text("Remove permanently from storage", color = c.secondaryInk,
+                    Text("From this app only, or from the device", color = c.secondaryInk,
                         fontSize = 12.5.sp)
                 }
             }
@@ -781,24 +799,57 @@ private fun FileOptionsSheet(
         AlertDialog(
             onDismissRequest = { showDelete = false },
             title = {
-                Text(if (item.kind == MediaKind.AUDIO) "Delete audio file?"
-                     else "Delete video file?")
+                Text(if (item.kind == MediaKind.AUDIO) "Delete audio?"
+                     else "Delete video?")
             },
             text = {
-                Text(
-                    "${item.title} (${formatBytes(item.totalBytes)}) will be " +
-                        "permanently removed from Linkora and device storage."
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { showDelete = false; onDelete() }) {
-                    Text("Delete", color = c.accent, fontWeight = FontWeight.Bold)
+                Column {
+                    Text("${item.title} (${formatBytes(item.totalBytes)})")
+                    Spacer(Modifier.height(14.dp))
+                    DeleteChoiceRow(
+                        "Delete from this app",
+                        "Removes it from Linkora history only. " +
+                            "The file stays on your device.",
+                    ) { showDelete = false; onDelete(false) }
+                    Spacer(Modifier.height(8.dp))
+                    DeleteChoiceRow(
+                        "Delete from device",
+                        "Permanently deletes the file from device " +
+                            "storage and from Linkora.",
+                        danger = true,
+                    ) { showDelete = false; onDelete(true) }
                 }
             },
+            confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { showDelete = false }) { Text("Cancel") }
             },
         )
+    }
+}
+
+@Composable
+private fun DeleteChoiceRow(
+    title: String, subtitle: String, danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val c = LocalLinkoraColors.current
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (danger) c.accentSoft else c.raised)
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.Delete, null,
+            tint = if (danger) c.accent else c.ink)
+        Spacer(Modifier.width(14.dp))
+        Column {
+            Text(title, color = if (danger) c.accent else c.ink,
+                fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text(subtitle, color = c.secondaryInk, fontSize = 12.5.sp)
+        }
     }
 }
 
