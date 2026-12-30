@@ -1,5 +1,6 @@
 package app.linkora.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -55,7 +56,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -76,6 +81,7 @@ import app.linkora.data.Prefs
 import app.linkora.net.AccountActivity
 import app.linkora.net.ForgotResult
 import app.linkora.net.MeInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -84,6 +90,36 @@ import app.linkora.data.formatBytes
 import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.MonoFont
 import app.linkora.theme.ThemeMode
+
+
+/** Official-style multicolor Google "G", drawn in Canvas (no binary
+ *  asset needed): red top, yellow left, green bottom, blue right + bar. */
+@Composable
+fun GoogleGLogo(modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val stroke = size.minDimension * 0.21f
+        val inset = stroke / 2f
+        val arcSize = Size(size.width - stroke, size.height - stroke)
+        val topLeft = Offset(inset, inset)
+        fun segment(color: Color, start: Float, sweep: Float) {
+            drawArc(
+                color = color, startAngle = start, sweepAngle = sweep,
+                useCenter = false, topLeft = topLeft, size = arcSize,
+                style = Stroke(width = stroke, cap = StrokeCap.Butt),
+            )
+        }
+        segment(Color(0xFFEA4335), 205f, 105f)   // red, top
+        segment(Color(0xFFFBBC05), 140f, 62f)    // yellow, left
+        segment(Color(0xFF34A853), 55f, 82f)     // green, bottom
+        segment(Color(0xFF4285F4), -52f, 104f)   // blue, right
+        // Blue horizontal bar of the G.
+        drawRect(
+            color = Color(0xFF4285F4),
+            topLeft = Offset(size.width * 0.52f, size.height / 2f - stroke / 2f),
+            size = Size(size.width * 0.48f, stroke),
+        )
+    }
+}
 
 @Composable
 fun AuthScreen(
@@ -105,7 +141,8 @@ fun AuthScreen(
     /** Exchange a Google ID token for a Linkora session; returns email. */
     onGoogleLogin: suspend (String) -> Result<String> = {
         Result.failure(IllegalStateException(
-            "Google sign-in needs the Linkora server."))
+            "Google account verified, but the Linkora account server " +
+            "isn't live yet. Guest downloading works fully."))
     },
     onGoogleSignedIn: (String) -> Unit = {},
 ) {
@@ -121,7 +158,6 @@ fun AuthScreen(
     var showConfirmPassword by remember { mutableStateOf(false) }
     var googleBusy by remember { mutableStateOf(false) }
     var googleError by remember { mutableStateOf<String?>(null) }
-    var appleMessage by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -160,8 +196,15 @@ fun AuthScreen(
                 val request = GetCredentialRequest.Builder()
                     .addCredentialOption(option)
                     .build()
-                val response = CredentialManager.create(context)
-                    .getCredential(context, request)
+                // Credential Manager needs an Activity context; unwrap
+                // any ContextWrapper Compose may hand us.
+                var activityContext: android.content.Context = context
+                while (activityContext is android.content.ContextWrapper &&
+                    activityContext !is android.app.Activity) {
+                    activityContext = activityContext.baseContext
+                }
+                val response = CredentialManager.create(activityContext)
+                    .getCredential(activityContext, request)
                 val credential = response.credential
                 if (credential.type !=
                     GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
@@ -186,6 +229,13 @@ fun AuthScreen(
             } catch (e: GetCredentialException) {
                 googleError = "Google sign-in isn't available on this " +
                     "device right now. Try email sign-in instead."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Never crash on an unexpected Credential Manager /
+                // Play services failure.
+                googleError = "Google sign-in failed. Try again, or " +
+                    "continue as guest."
             } finally {
                 googleBusy = false
             }
@@ -362,65 +412,37 @@ fun AuthScreen(
             // server at /api/auth/google. Needs BuildConfig.GOOGLE_CLIENT_ID
             // (OAuth web client ID, see README); without it the tap
             // explains the missing setup instead of faking success.
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(
-                    Modifier.weight(1f).height(56.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(c.surface)
-                        .border(1.5.dp, c.border, RoundedCornerShape(16.dp))
-                        .clickable(enabled = !googleBusy && !busy) {
-                            appleMessage = null
-                            signInWithGoogle()
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (googleBusy) {
-                        CircularProgressIndicator(
-                            color = c.accent, modifier = Modifier.size(24.dp))
-                    } else {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier.size(26.dp).clip(CircleShape)
-                                    .background(Color.White)
-                                    .border(1.dp, c.border, CircleShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text("G", color = Color(0xFF4285F4),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 15.sp)
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            Text("Google", color = c.ink,
-                                fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
-                        }
+            // Full-width white Google button with the real multicolor
+            // "G" logo (Google branding). No Apple button: Linkora has
+            // no Apple auth and Kaiser asked for it to be removed.
+            Box(
+                Modifier.fillMaxWidth().height(56.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.White)
+                    .border(1.dp, Color(0xFFDADCE0), RoundedCornerShape(16.dp))
+                    .clickable(enabled = !googleBusy && !busy) {
+                        signInWithGoogle()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (googleBusy) {
+                    CircularProgressIndicator(
+                        color = Color(0xFF4285F4),
+                        modifier = Modifier.size(24.dp))
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        GoogleGLogo(Modifier.size(22.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Text("Continue with Google",
+                            color = Color(0xFF1F1F1F),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.5.sp)
                     }
-                }
-                // Figma S02 shows Apple, but no Apple auth exists:
-                // tapping explains that instead of faking a login.
-                Box(
-                    Modifier.weight(1f).height(56.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(c.surface)
-                        .border(1.5.dp, c.border, RoundedCornerShape(16.dp))
-                        .clickable {
-                            appleMessage = "Apple sign-in isn't available " +
-                                "yet. Use email or Google, or continue " +
-                                "as guest."
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("Apple", color = c.ink,
-                        fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
                 }
             }
             if (googleError != null) {
                 Spacer(Modifier.height(12.dp))
                 Text(googleError!!, color = c.accent, fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold)
-            }
-            if (appleMessage != null) {
-                Spacer(Modifier.height(12.dp))
-                Text(appleMessage!!, color = c.secondaryInk, fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(18.dp))
