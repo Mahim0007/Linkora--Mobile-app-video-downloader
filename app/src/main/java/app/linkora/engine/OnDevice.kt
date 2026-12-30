@@ -36,13 +36,29 @@ object OnDevice {
     private val lock = Any()
 
     // Resolve cache: repeat paste of the same link is instant.
-    // Formats' stream URLs expire after hours; 30 min TTL is safe
-    // because download re-resolves by format_id on the device.
+    // 30 min TTL; download reuses the raw info JSON below.
     private data class Cached(val at: Long, val result: ResolveResult)
     private val cache = object : LinkedHashMap<String, Cached>(16, 0.75f, true) {
         override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Cached>) = size > 32
     }
     private fun cacheKey(url: String) = url.trim().substringBefore("&si=").substringBefore("?si=")
+
+    // Raw info JSON from resolve, reused at download time via
+    // --load-info-json so yt-dlp does NOT re-extract the page (that
+    // second full extraction was the 10-15 s "download starts late"
+    // delay). Stream URLs inside expire after a few hours; 90 min TTL
+    // is safe, and even if a stream dies early yt-dlp's
+    // download_with_info_file falls back to re-extracting webpage_url
+    // with the same format selector (verified in yt-dlp source).
+    private data class CachedInfo(val at: Long, val json: String)
+    private val infoCache = object : LinkedHashMap<String, CachedInfo>(16, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, CachedInfo>) = size > 16
+    }
+    private fun freshInfo(url: String): String? = synchronized(infoCache) {
+        infoCache[cacheKey(url)]?.takeIf {
+            System.currentTimeMillis() - it.at < 90 * 60 * 1000
+        }?.json
+    }
 
     data class QuickPreview(val title: String, val author: String, val thumbnailUrl: String?)
 
@@ -88,6 +104,22 @@ object OnDevice {
     }
 
     fun processId(itemId: Long) = "linkora-$itemId"
+
+    /**
+     * Warm the Python/yt-dlp runtime at app start (import + filesystem
+     * caches) so the first paste does not pay cold-start on top of
+     * extraction. No network: --version only. Call off main thread.
+     */
+    fun preWarm(context: Context) {
+        if (!ensureInit(context)) return
+        runCatching {
+            val req = YoutubeDLRequest(emptyList<String>()).apply {
+                addOption("--ignore-config")
+                addOption("--version")
+            }
+            YoutubeDL.getInstance().execute(req)
+        }
+    }
 
     fun cancel(itemId: Long) {
         runCatching { YoutubeDL.getInstance().destroyProcessById(processId(itemId)) }
@@ -157,6 +189,7 @@ object OnDevice {
         val request = YoutubeDLRequest(url).apply {
             addOption("--dump-single-json")
             addOption("--no-warnings")
+            addOption("--ignore-config")
             // Fast resolve: don't probe every format URL, fail fast on
             // a dead socket instead of hanging, no subtitle/comment work.
             // (player_client overrides were measured and REJECTED:
@@ -208,6 +241,9 @@ object OnDevice {
                     )
                 )
             }
+        }
+        synchronized(infoCache) {
+            infoCache[cacheKey(url)] = CachedInfo(System.currentTimeMillis(), json.toString())
         }
         return ResolveResult.Ok(parseMedia(url, platform, json))
     }
@@ -322,6 +358,7 @@ object OnDevice {
     fun search(context: Context, query: String, limit: Int): List<SearchItem> {
         val request = YoutubeDLRequest("ytsearch${limit.coerceIn(1, 20)}:${query.trim()}").apply {
             addOption("--dump-single-json")
+            addOption("--ignore-config")
             addOption("--flat-playlist")
             addOption("--no-warnings")
             addOption("--socket-timeout", "10")
@@ -367,11 +404,32 @@ object OnDevice {
             throw IOException("Download engine could not start on this phone. ${initError ?: ""}")
         }
         dir.mkdirs()
-        val request = YoutubeDLRequest(url).apply {
+        // Reuse the resolve step's info JSON: no second extraction,
+        // bytes start flowing as soon as Python boots (~1-2 s) instead
+        // of after a full re-extract (10-15 s). URL is ignored by
+        // yt-dlp when --load-info-json is present; on a dead stream it
+        // falls back to webpage_url itself. Cache miss (app restarted,
+        // playlist item, resume after process death) -> normal URL
+        // extraction, .part still continues via --continue.
+        val infoJson = freshInfo(url)
+        val infoFile = infoJson?.let {
+            runCatching {
+                File(context.cacheDir, "linkora-info-$itemId.json")
+                    .apply { writeText(it) }
+            }.getOrNull()
+        }
+        val request = (if (infoFile != null) YoutubeDLRequest(emptyList<String>())
+            else YoutubeDLRequest(url)).apply {
+            if (infoFile != null) addOption("--load-info-json", infoFile.absolutePath)
             addOption("--no-playlist")
             addOption("--no-warnings")
+            addOption("--ignore-config")
             addOption("--newline")
             addOption("--continue")
+            // Parallel fragments for DASH/HLS sources; chunked HTTP
+            // avoids YouTube's single-connection throttling.
+            addOption("--concurrent-fragments", "4")
+            addOption("--http-chunk-size", "10485760")
             // Never hang forever on a dead socket: fail/retry instead
             // of a download stuck at one percent indefinitely.
             addOption("--socket-timeout", "30")
@@ -405,6 +463,8 @@ object OnDevice {
             }
         } catch (e: Exception) {
             throw IOException(cleanError(e.message))
+        } finally {
+            infoFile?.delete()
         }
         val produced = dir.listFiles()
             ?.filter { it.isFile && it.name.startsWith("$baseName.") &&
