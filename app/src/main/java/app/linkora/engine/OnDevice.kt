@@ -41,7 +41,23 @@ object OnDevice {
     private val cache = object : LinkedHashMap<String, Cached>(16, 0.75f, true) {
         override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Cached>) = size > 32
     }
-    private fun cacheKey(url: String) = url.trim().substringBefore("&si=").substringBefore("?si=")
+    private fun cacheKey(url: String) = normalizeUrl(url)
+
+    /**
+     * Canonical form: youtu.be/<id>?si=... and watch?v=<id>&si=...
+     * become plain watch?v=<id> (tracking params stripped). Other
+     * platforms: trim only.
+     */
+    fun normalizeUrl(raw: String): String {
+        val url = raw.trim()
+        val ytId = Regex(
+            """(?i)(?:youtu\.be/|youtube\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/|v/))([A-Za-z0-9_-]{6,20})"""
+        ).find(url)?.groupValues?.getOrNull(1)
+        if (ytId != null && "list=" !in url) {
+            return "https://www.youtube.com/watch?v=$ytId"
+        }
+        return url.substringBefore("&si=").substringBefore("?si=")
+    }
 
     // Raw info JSON from resolve, reused at download time via
     // --load-info-json so yt-dlp does NOT re-extract the page (that
@@ -138,6 +154,9 @@ object OnDevice {
         }
     }
 
+    /** Carries yt-dlp's raw stderr so retry logic can classify it. */
+    class EngineFailure(val raw: String, message: String) : IOException(message)
+
     private fun execJson(context: Context, request: YoutubeDLRequest): JSONObject {
         if (!ensureInit(context)) {
             throw IOException("Download engine could not start on this phone. ${initError ?: ""}")
@@ -145,7 +164,7 @@ object OnDevice {
         val response = try {
             YoutubeDL.getInstance().execute(request)
         } catch (e: Exception) {
-            throw IOException(cleanError(e.message))
+            throw EngineFailure(e.message.orEmpty(), cleanError(e.message))
         }
         val out = response.out?.trim().orEmpty()
         val start = out.indexOf('{')
@@ -157,12 +176,27 @@ object OnDevice {
         val m = message.orEmpty()
         val lower = m.lowercase()
         return when {
-            "private" in lower -> "This video is private."
-            "sign in" in lower || "login" in lower || "cookies" in lower ->
+            "not a bot" in lower || "confirm you" in lower ->
+                "The platform is blocking automated access right now (bot check). Try again in a few minutes."
+            "http error 403" in lower || "403: forbidden" in lower ->
+                "The platform refused the request (403). Try again in a few minutes."
+            "http error 429" in lower || "too many requests" in lower ->
+                "Too many requests right now. Wait a minute and try again."
+            "private video" in lower || "this video is private" in lower ->
+                "This video is private."
+            "sign in" in lower || "login required" in lower || "cookies" in lower ->
                 "This content needs a login on the platform, so it cannot be downloaded."
-            "age" in lower -> "This video is age-restricted on the platform."
-            "unavailable" in lower || "removed" in lower || "not found" in lower ->
+            "age" in lower && ("restrict" in lower || "confirm" in lower) ->
+                "This video is age-restricted on the platform."
+            "video unavailable" in lower || "has been removed" in lower ||
+                "account associated" in lower || "no longer available" in lower ->
                 "This video is unavailable or was removed."
+            "requested format is not available" in lower ->
+                "No downloadable format was found for this video. Try again."
+            "unable to extract" in lower || "player response" in lower ->
+                "The platform changed something and extraction failed. Try again shortly."
+            "timed out" in lower || "timeout" in lower || "network" in lower ->
+                "Network problem. Check your connection and try again."
             "unsupported url" in lower -> "This link is not supported."
             else -> m.lineSequence().lastOrNull { it.isNotBlank() }
                 ?.take(220) ?: "Download failed. Try again."
@@ -182,38 +216,65 @@ object OnDevice {
         return result
     }
 
-    private fun resolveUncached(context: Context, url: String): ResolveResult {
+    private fun resolveUncached(context: Context, rawUrl: String): ResolveResult {
+        val url = normalizeUrl(rawUrl)
         val platform = Platform.fromUrl(url)
         val playlistLike = "list=" in url || "/playlist" in url ||
             "facebook.com/watch" in url && "v=" !in url
-        val request = YoutubeDLRequest(url).apply {
+        fun buildRequest(client: String?) = YoutubeDLRequest(url).apply {
             addOption("--dump-single-json")
             addOption("--no-warnings")
             addOption("--ignore-config")
-            // Fast resolve: don't probe every format URL, fail fast on
-            // a dead socket instead of hanging, no subtitle/comment work.
-            // (player_client overrides were measured and REJECTED:
-            // android/ios/tv clients drop most formats or error out.)
             addOption("--no-check-formats")
+            // Some fallback clients return formats yt-dlp's default
+            // selector rejects; we only need the format list here.
+            addOption("--ignore-no-formats-error")
             addOption("--socket-timeout", "10")
             addOption("--retries", "1")
             addOption("--extractor-retries", "1")
             addOption("--no-write-subs")
             addOption("--no-write-auto-subs")
             addOption("--no-write-comments")
+            if (client != null) {
+                addOption("--extractor-args", "youtube:player_client=$client")
+            }
             if (playlistLike) {
                 addOption("--flat-playlist")
                 addOption("--playlist-end", "50")
             } else addOption("--no-playlist")
         }
-        val json = try {
-            execJson(context, request)
-        } catch (e: IOException) {
-            val kind = if ("private" in e.message.orEmpty().lowercase() ||
-                "login" in e.message.orEmpty().lowercase() ||
-                "age" in e.message.orEmpty().lowercase()
+        // Default client first (full format list). On bot-check / 403 /
+        // "unavailable" style failures YouTube often serves another
+        // client fine, so retry those before giving up. Fallback
+        // clients may list fewer formats - still far better than an
+        // error for a video that plainly exists.
+        val clients: List<String?> = if (platform == Platform.YOUTUBE && !playlistLike) {
+            listOf(null, "android_vr", "web_safari", "tv")
+        } else listOf(null)
+        var json: JSONObject? = null
+        var lastError: IOException? = null
+        for (client in clients) {
+            try {
+                json = execJson(context, buildRequest(client))
+                break
+            } catch (e: IOException) {
+                lastError = e
+                val raw = (e as? EngineFailure)?.raw?.lowercase().orEmpty()
+                val retryable = listOf(
+                    "unavailable", "not a bot", "403", "429", "sign in",
+                    "unable to extract", "player response", "format is not available",
+                ).any { it in raw }
+                if (!retryable) break
+            }
+        }
+        if (json == null) {
+            val e = lastError ?: IOException("Could not read this link.")
+            val msg = e.message.orEmpty()
+            val kind = if ("private" in msg.lowercase() ||
+                "login" in msg.lowercase() ||
+                "age-restricted" in msg.lowercase()
             ) ResolveResult.Kind.PRIVATE else ResolveResult.Kind.UNKNOWN
-            return ResolveResult.Error(kind, e.message ?: "Could not read this link.")
+            return ResolveResult.Error(kind, msg.ifBlank { "Could not read this link." })
         }
         if (json.optString("_type") == "playlist" || json.has("entries")) {
             val items = mutableListOf<PlaylistItem>()
