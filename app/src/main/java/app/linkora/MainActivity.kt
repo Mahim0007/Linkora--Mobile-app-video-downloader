@@ -168,6 +168,7 @@ private fun LinkoraRoot(
 
         val items by app.engine.items.collectAsState()
         val speeds by app.engine.speeds.collectAsState()
+        val startingIds by app.engine.starting.collectAsState()
         val doneItems = items.filter { it.state == DownloadState.DONE }
 
         fun resolve(url: String, fromClipboard: Boolean = false) {
@@ -449,7 +450,7 @@ private fun LinkoraRoot(
                             onResolve = { resolve(it) },
                             onDownload = { media, format ->
                                 app.engine.enqueue(media, format)
-                                Toast.makeText(context, "Added to download queue",
+                                Toast.makeText(context, "Starting download\u2026",
                                     Toast.LENGTH_SHORT).show()
                                 tab = Tab.LIBRARY
                             },
@@ -496,6 +497,7 @@ private fun LinkoraRoot(
                         )
                         Tab.LIBRARY -> LibraryScreen(
                             items = items, speeds = speeds,
+                            startingIds = startingIds,
                             onPlay = { playing = it; tab = Tab.PLAYER },
                             onPause = { app.engine.pause(it) },
                             onResume = { app.engine.resume(it) },
