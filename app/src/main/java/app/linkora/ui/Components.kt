@@ -47,12 +47,26 @@ import androidx.compose.ui.unit.sp
 import app.linkora.data.DownloadItem
 import app.linkora.data.MediaKind
 import app.linkora.data.Platform
-import app.linkora.data.formatBytes
 import app.linkora.data.youtubeThumbnailUrl
 import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.MonoFont
 import app.linkora.theme.PlatformColors
 import coil.compose.AsyncImage
+
+/**
+ * Figma size style (D01-D03): one decimal under 100 MB ("28.4 MB",
+ * "41.0 MB", "3.1 MB"), whole MB at/above ("142 MB", "318 MB").
+ * Unknown size (0) renders as an em dash, never a fake number.
+ */
+fun figmaBytes(bytes: Long): String {
+    if (bytes <= 0) return "\u2014"
+    val mb = bytes / 1_000_000.0
+    return when {
+        mb >= 1000 -> "%.2f GB".format(mb / 1000)
+        mb >= 100 -> "%.0f MB".format(mb)
+        else -> "%.1f MB".format(mb)
+    }
+}
 
 /**
  * Kaiser's Linkora logo: pink-red gradient rounded square, white
@@ -132,6 +146,36 @@ fun platformColor(p: Platform): Color = when (p) {
     Platform.UNKNOWN -> Color.Gray
 }
 
+/** Bitrate parsed from a stored audio label ("MP3 - 320 kbps" -> 320). */
+fun audioBitrateKbps(item: DownloadItem): Int? =
+    Regex("""(\d+)\s*(?:kbps|k\b)""", RegexOption.IGNORE_CASE)
+        .find(item.formatLabel)?.groupValues?.get(1)?.toIntOrNull()
+
+/**
+ * Figma display format ("1080p MP4", "MP3 320k", "M4A 256k") derived
+ * from the stored resolver label ("Full HD", "MP3 - 320 kbps", ...),
+ * which is kept untouched in the database.
+ */
+fun displayFormat(item: DownloadItem): String {
+    val ext = item.ext.uppercase().ifBlank {
+        if (item.kind == MediaKind.AUDIO) "MP3" else "MP4"
+    }
+    if (item.kind == MediaKind.AUDIO) {
+        val kbps = audioBitrateKbps(item)
+        return if (kbps != null) "$ext ${kbps}k" else ext
+    }
+    val height = Regex("""(\d{3,4})p""").find(item.formatLabel)?.groupValues?.get(1)
+        ?: when {
+            item.formatLabel.contains("4K", true) -> "2160"
+            item.formatLabel.contains("2K", true) -> "1440"
+            item.formatLabel.contains("Full HD", true) -> "1080"
+            item.formatLabel.contains("Standard HD", true) -> "720"
+            item.formatLabel.contains("SD", true) -> "480"
+            else -> null
+        }
+    return if (height != null) "${height}p $ext" else ext
+}
+
 @Composable
 fun PlatformBadge(platform: Platform, compact: Boolean = false) {
     val color = platformColor(platform)
@@ -184,16 +228,18 @@ enum class Tab(val label: String) { GRAB("Grab"), LIBRARY("Library"), PLAYER("Pl
 @Composable
 fun BottomNav(current: Tab, onSelect: (Tab) -> Unit) {
     val c = LocalLinkoraColors.current
-    Row(
-        Modifier.fillMaxWidth().background(c.canvas)
-            .border(0.5.dp, c.border)
-            .padding(horizontal = 24.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
+    Column(Modifier.fillMaxWidth().background(c.surface)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.border))
+        Row(
+            Modifier.fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
         Tab.entries.forEach { tab ->
             val selected = tab == current
             Column(
                 Modifier.clip(RoundedCornerShape(14.dp))
+                    .background(if (selected) c.raised else Color.Transparent)
                     .clickable { onSelect(tab) }
                     .padding(horizontal = 22.dp, vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -205,7 +251,7 @@ fun BottomNav(current: Tab, onSelect: (Tab) -> Unit) {
                         Tab.PLAYER -> Icons.Filled.MusicNote
                     },
                     contentDescription = tab.label,
-                    tint = if (selected) c.ink else c.mutedInk,
+                    tint = if (selected) c.accent else c.mutedInk,
                     modifier = Modifier.size(24.dp),
                 )
                 Text(
@@ -214,6 +260,7 @@ fun BottomNav(current: Tab, onSelect: (Tab) -> Unit) {
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 )
             }
+        }
         }
     }
 }
@@ -235,6 +282,7 @@ fun DownloadRow(
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
             .background(c.surface)
+            .border(1.dp, c.border, RoundedCornerShape(18.dp))
             .then(
                 if (selected == true)
                     Modifier.border(1.5.dp, c.accent, RoundedCornerShape(18.dp))
@@ -272,7 +320,7 @@ fun DownloadRow(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                "${item.platform.label} · ${item.formatLabel} · ${formatBytes(item.totalBytes)}",
+                "${item.platform.label} · ${displayFormat(item)} · ${figmaBytes(item.totalBytes)}",
                 color = c.secondaryInk, fontSize = 12.5.sp, fontFamily = MonoFont,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
@@ -324,7 +372,7 @@ fun WhiteButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
 }
 
 @Composable
-fun SectionTitle(text: String, action: String? = null, onAction: () -> Unit = {}) {
+fun SectionTitle(text: String, action: String? = null, actionColor: Color? = null, onAction: () -> Unit = {}) {
     val c = LocalLinkoraColors.current
     Row(
         Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -333,7 +381,8 @@ fun SectionTitle(text: String, action: String? = null, onAction: () -> Unit = {}
     ) {
         Text(text, color = c.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
         if (action != null) {
-            Text(action, color = c.secondaryInk, fontSize = 13.sp,
+            Text(action, color = actionColor ?: c.secondaryInk, fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
                 modifier = Modifier.clickable { onAction() }.padding(6.dp))
         }
     }
