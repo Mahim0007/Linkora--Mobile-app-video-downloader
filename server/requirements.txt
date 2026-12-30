@@ -1,0 +1,8 @@
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30,<1.0
+yt-dlp>=2024.10.7
+# Optional but recommended in production:
+argon2-cffi>=23.1
+redis>=5.0
+# Only needed when DATABASE_URL points at Postgres:
+# psycopg[binary]>=3.2
