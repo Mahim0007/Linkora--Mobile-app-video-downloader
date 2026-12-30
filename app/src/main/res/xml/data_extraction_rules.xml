@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+: exclude tokens/DB from cloud backup AND device transfer. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="linkora.xml" />
+        <exclude domain="database" path="linkora.db" />
+        <exclude domain="database" path="linkora.db-journal" />
+        <exclude domain="database" path="linkora.db-wal" />
+        <exclude domain="database" path="linkora.db-shm" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="linkora.xml" />
+        <exclude domain="database" path="linkora.db" />
+        <exclude domain="database" path="linkora.db-journal" />
+        <exclude domain="database" path="linkora.db-wal" />
+        <exclude domain="database" path="linkora.db-shm" />
+    </device-transfer>
+</data-extraction-rules>

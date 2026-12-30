@@ -2,8 +2,16 @@ package app.linkora.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import app.linkora.theme.ThemeMode
+import java.security.KeyStore
 import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /** Lightweight settings store. SharedPreferences is enough and keeps the
  *  app small; tokens are stored here only as opaque strings from the server. */
@@ -59,15 +67,69 @@ class Prefs(context: Context) {
         get() = sp.getString("email", null)
         set(v) = sp.edit().putString("email", v).apply()
 
+    // Auth tokens are encrypted with an Android Keystore key (AES-256-GCM)
+    // before touching SharedPreferences, so a copied prefs file (backup,
+    // rooted device, debug bridge) does not hand over a usable session.
     var accessToken: String?
-        get() = sp.getString("access", null)
-        set(v) = sp.edit().putString("access", v).apply()
+        get() = TokenCrypto.decrypt(sp.getString("access", null))
+        set(v) = sp.edit().putString("access", TokenCrypto.encrypt(v)).apply()
 
     var refreshToken: String?
-        get() = sp.getString("refresh", null)
-        set(v) = sp.edit().putString("refresh", v).apply()
+        get() = TokenCrypto.decrypt(sp.getString("refresh", null))
+        set(v) = sp.edit().putString("refresh", TokenCrypto.encrypt(v)).apply()
 
     fun signOut() {
         sp.edit().remove("email").remove("access").remove("refresh").apply()
+    }
+}
+
+/** AES-GCM token encryption backed by the Android Keystore. */
+private object TokenCrypto {
+    private const val ALIAS = "linkora-token-key"
+    private const val PREFIX = "enc:v1:"
+
+    private fun key(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+        return generator.generateKey()
+    }
+
+    fun encrypt(plain: String?): String? {
+        if (plain == null) return null
+        return try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+            val body = cipher.iv + cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+            PREFIX + Base64.encodeToString(body, Base64.NO_WRAP)
+        } catch (e: Exception) {
+            null // never fall back to storing a token in plaintext
+        }
+    }
+
+    fun decrypt(stored: String?): String? {
+        if (stored == null) return null
+        if (!stored.startsWith(PREFIX)) return null // legacy/plaintext: force re-login
+        return try {
+            val body = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE, key(),
+                GCMParameterSpec(128, body.copyOfRange(0, 12)),
+            )
+            String(cipher.doFinal(body.copyOfRange(12, body.size)), Charsets.UTF_8)
+        } catch (e: Exception) {
+            null
+        }
     }
 }

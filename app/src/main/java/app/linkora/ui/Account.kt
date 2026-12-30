@@ -149,7 +149,7 @@ fun AuthScreen(
             } else {
                 PrimaryButton(
                     text = if (create) "Create account" else "Sign in",
-                    enabled = email.contains("@") && password.length >= 8,
+                    enabled = email.contains("@") && password.length >= 10,
                 ) { onAuth(create, email.trim(), password) }
             }
             Spacer(Modifier.height(18.dp))

@@ -6,6 +6,7 @@ import app.linkora.data.Platform
 import app.linkora.data.Prefs
 import app.linkora.data.ResolvedMedia
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -35,7 +36,10 @@ class Api(private val prefs: Prefs) {
         .retryOnConnectionFailure(true)
         .build()
 
-    private fun base(): String = prefs.serverUrl
+    /** Only an https:// server is ever contacted; anything else (including
+     *  a typed http:// URL) is ignored and the app stays in demo mode. */
+    private fun base(): String =
+        prefs.serverUrl.takeIf { it.startsWith("https://") } ?: ""
 
     suspend fun resolve(url: String): ResolveResult = withContext(Dispatchers.IO) {
         val platform = Platform.fromUrl(url)
@@ -80,54 +84,98 @@ class Api(private val prefs: Prefs) {
 
     private fun parseResolved(url: String, platform: Platform, j: JSONObject): ResolvedMedia {
         val formats = mutableListOf<FormatOption>()
-        val arr = j.optJSONArray("formats")
-        if (arr != null) for (i in 0 until arr.length()) {
-            val f = arr.getJSONObject(i)
-            formats += FormatOption(
-                formatId = f.optString("format_id"),
-                kind = if (f.optString("kind") == "audio") MediaKind.AUDIO else MediaKind.VIDEO,
-                label = f.optString("label"),
-                detail = f.optString("detail"),
-                sizeBytes = f.optLong("size_bytes"),
-                ext = f.optString("ext", "mp4"),
-                recommended = f.optBoolean("recommended"),
-            )
+        fun addAll(arrayName: String, kind: MediaKind) {
+            val arr = j.optJSONArray(arrayName) ?: return
+            for (i in 0 until arr.length()) {
+                val f = arr.getJSONObject(i)
+                val height = f.optInt("height", 0)
+                val detail = when {
+                    kind == MediaKind.AUDIO ->
+                        f.optInt("bitrate_kbps", 0).takeIf { it > 0 }
+                            ?.let { "$it kbps" } ?: "Original audio"
+                    height > 0 -> buildString {
+                        append("${height}p")
+                        f.optInt("fps", 0).takeIf { it > 0 }?.let { append(" · ${it}fps") }
+                        if (f.optBoolean("recommended")) append(" · Recommended")
+                    }
+                    else -> f.optString("ext", "mp4").uppercase()
+                }
+                formats += FormatOption(
+                    formatId = f.optString("format_id"),
+                    kind = kind,
+                    label = f.optString("label"),
+                    detail = detail,
+                    sizeBytes = f.optLong("filesize", 0),
+                    ext = f.optString("ext", if (kind == MediaKind.AUDIO) "mp3" else "mp4"),
+                    recommended = f.optBoolean("recommended"),
+                )
+            }
         }
+        addAll("video_formats", MediaKind.VIDEO)
+        addAll("audio_formats", MediaKind.AUDIO)
         return ResolvedMedia(
             url = url, platform = platform,
             title = j.optString("title", "Untitled"),
-            author = j.optString("author", platform.label),
-            durationSec = j.optLong("duration_sec"),
+            author = j.optString("uploader").ifEmpty { platform.label },
+            durationSec = j.optLong("duration_seconds", 0),
             thumbnailUrl = j.optString("thumbnail").ifEmpty { null },
             formats = formats,
         )
     }
 
-    /** Ask the server to prepare the file; returns a direct download URL. */
+    /**
+     * Ask the server to prepare the file, then poll the job (with the same
+     * device/auth identity — the server only lets the job's creator poll)
+     * until it is ready. Returns the signed download URL.
+     */
     suspend fun createJob(url: String, format: FormatOption): String = withContext(Dispatchers.IO) {
         if (base().isEmpty()) return@withContext "" // demo mode: engine simulates
+        fun authed(builder: Request.Builder): Request.Builder = builder
+            .header("X-Device-Id", prefs.deviceId)
+            .apply { prefs.accessToken?.let { header("Authorization", "Bearer $it") } }
+
         val body = JSONObject()
             .put("url", url).put("format_id", format.formatId)
             .put("kind", if (format.kind == MediaKind.AUDIO) "audio" else "video")
             .toString().toRequestBody("application/json".toMediaType())
-        val req = Request.Builder().url("${base()}/api/jobs")
-            .header("X-Device-Id", prefs.deviceId)
-            .apply { prefs.accessToken?.let { header("Authorization", "Bearer $it") } }
-            .post(body).build()
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("Job failed: ${resp.code}")
-            val j = JSONObject(resp.body?.string().orEmpty())
-            val fileUrl = j.optString("file_url")
-            if (fileUrl.startsWith("http")) fileUrl else base() + fileUrl
+        val jobId = http.newCall(
+            authed(Request.Builder().url("${base()}/api/jobs")).post(body).build()
+        ).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("Server busy or link rejected (${resp.code}).")
+            JSONObject(resp.body?.string().orEmpty()).optString("job_id")
         }
+        if (jobId.isEmpty()) throw IOException("Server did not accept the download.")
+
+        // Poll for up to ~30 minutes (large files queue server-side).
+        repeat(360) {
+            val view = http.newCall(
+                authed(Request.Builder().url("${base()}/api/jobs/$jobId")).get().build()
+            ).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("Lost track of the download (${resp.code}).")
+                JSONObject(resp.body?.string().orEmpty())
+            }
+            when (view.optString("status")) {
+                "ready" -> {
+                    val path = view.optString("download_url")
+                    if (path.isEmpty()) throw IOException("Download link missing.")
+                    return@withContext if (path.startsWith("https://")) path else base() + path
+                }
+                "failed", "expired" ->
+                    throw IOException(view.optString("error").ifEmpty { "Download failed on the server." })
+                else -> delay(5_000)
+            }
+        }
+        throw IOException("Download is taking too long. Try again later.")
     }
 
     suspend fun auth(path: String, email: String, password: String): Result<String> =
         withContext(Dispatchers.IO) {
             if (base().isEmpty()) {
-                // Demo mode: local-only account so the flow can be tested.
-                prefs.userEmail = email
-                return@withContext Result.success(email)
+                // No server configured: do not fake a login. Guest mode
+                // still works; accounts need the real backend.
+                return@withContext Result.failure(
+                    IOException("Accounts need the Linkora server. Continue as guest for now.")
+                )
             }
             try {
                 val body = JSONObject().put("email", email).put("password", password)

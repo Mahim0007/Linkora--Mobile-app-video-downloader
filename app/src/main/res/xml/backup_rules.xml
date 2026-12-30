@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and below: never back up auth tokens or the local DB. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="linkora.xml" />
+    <exclude domain="database" path="linkora.db" />
+    <exclude domain="database" path="linkora.db-journal" />
+    <exclude domain="database" path="linkora.db-wal" />
+    <exclude domain="database" path="linkora.db-shm" />
+</full-backup-content>

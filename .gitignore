@@ -13,3 +13,10 @@ server/data/
 server/downloads/
 .idea/
 .DS_Store
+*.jks
+*.keystore
+key.properties
+.env.*
+!.env.example
+*.db
+backups/

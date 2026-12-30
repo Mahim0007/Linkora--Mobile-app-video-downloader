@@ -3,7 +3,6 @@ package app.linkora.download
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.os.Build
 import android.os.Environment
 import app.linkora.data.Db
 import app.linkora.data.DownloadItem
@@ -305,8 +304,4 @@ class DownloadEngine(
         }
     }
 
-    companion object {
-        @Suppress("unused")
-        val isAtLeastQ = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-    }
 }
