@@ -1,5 +1,6 @@
 package app.linkora.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -122,6 +123,8 @@ fun HomeScreen(
     },
     onQueuePlaylist: (PlaylistInfo, List<PlaylistItem>, MediaKind) -> Unit =
         { _, _, _ -> },
+    /** Signed-in user's avatar seed; null = guest person icon. */
+    avatarSeed: String? = null,
 ) {
     val c = LocalLinkoraColors.current
     val scope = rememberCoroutineScope()
@@ -132,6 +135,17 @@ fun HomeScreen(
     var searching by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<SearchItem>?>(null) }
     var searchError by remember { mutableStateOf<String?>(null) }
+
+    // Back clears search results/query before leaving Home; format,
+    // playlist and options sheets handle their own back first.
+    BackHandler(
+        enabled = searchResults != null || searchError != null ||
+            searchQuery.isNotEmpty(),
+    ) {
+        searchResults = null
+        searchError = null
+        searchQuery = ""
+    }
 
     fun runSearch() {
         val q = searchQuery.trim()
@@ -168,7 +182,15 @@ fun HomeScreen(
                 Row {
                     IconCircle(if (c.isDark) Icons.Filled.LightMode else Icons.Filled.DarkMode) { onToggleTheme() }
                     Spacer(Modifier.width(10.dp))
-                    IconCircle(Icons.Filled.Person) { onOpenProfile() }
+                    if (avatarSeed != null) {
+                        UserAvatar(
+                            seed = avatarSeed,
+                            modifier = Modifier.size(42.dp)
+                                .clickable { onOpenProfile() },
+                        )
+                    } else {
+                        IconCircle(Icons.Filled.Person) { onOpenProfile() }
+                    }
                 }
             }
         }
