@@ -12,8 +12,8 @@ android {
         applicationId = "app.linkora"
         minSdk = 24
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.2.3"
+        versionCode = 10
+        versionName = "1.2.4"
         // Google sign-in (optional): set GOOGLE_CLIENT_ID env var or
         // -PgoogleClientId=... to the OAuth *web* client ID (same value the
         // server uses as GOOGLE_CLIENT_ID). Empty = tapping the Google
