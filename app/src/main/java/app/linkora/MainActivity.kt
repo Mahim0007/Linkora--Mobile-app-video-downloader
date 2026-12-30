@@ -166,6 +166,68 @@ private fun LinkoraRoot(
         var updateProgress by remember { mutableStateOf<Float?>(null) }
         var updateError by remember { mutableStateOf<String?>(null) }
 
+        // Step-by-step back navigation: every screen/tab change is
+        // recorded; back returns to the previous destination instead
+        // of exiting the app. Sheets/dialogs handle their own back
+        // first (they compose later, so their handler wins), player
+        // fullscreen exits before this, and only root Home exits
+        // (double-back with a toast).
+        var backStack by remember {
+            mutableStateOf<List<Pair<Screen, Tab>>>(emptyList())
+        }
+        var lastDest by remember { mutableStateOf<Pair<Screen, Tab>?>(null) }
+        var restoringDest by remember { mutableStateOf(false) }
+        var lastRootBackAt by remember { mutableStateOf(0L) }
+        LaunchedEffect(screen, tab) {
+            val dest = screen to tab
+            if (screen == Screen.SPLASH || screen == Screen.ONBOARDING) {
+                lastDest = dest
+                return@LaunchedEffect
+            }
+            if (restoringDest) {
+                restoringDest = false
+                lastDest = dest
+                return@LaunchedEffect
+            }
+            val prev = lastDest
+            if (prev != null && prev != dest &&
+                prev.first != Screen.SPLASH &&
+                prev.first != Screen.ONBOARDING
+            ) {
+                backStack = (backStack + prev).takeLast(30)
+            }
+            lastDest = dest
+        }
+        BackHandler(
+            enabled = screen != Screen.SPLASH &&
+                screen != Screen.ONBOARDING,
+        ) {
+            when {
+                backStack.isNotEmpty() -> {
+                    val dest = backStack.last()
+                    backStack = backStack.dropLast(1)
+                    restoringDest = true
+                    screen = dest.first
+                    tab = dest.second
+                }
+                screen != Screen.MAIN || tab != Tab.GRAB -> {
+                    restoringDest = true
+                    screen = Screen.MAIN
+                    tab = Tab.GRAB
+                }
+                System.currentTimeMillis() - lastRootBackAt < 2000 -> {
+                    (context as? ComponentActivity)?.finish()
+                }
+                else -> {
+                    lastRootBackAt = System.currentTimeMillis()
+                    Toast.makeText(
+                        context, "Press back again to exit",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
+
         val items by app.engine.items.collectAsState()
         val speeds by app.engine.speeds.collectAsState()
         val startingIds by app.engine.starting.collectAsState()
@@ -311,7 +373,6 @@ private fun LinkoraRoot(
                 },
             )
             Screen.INFO -> {
-                BackHandler { screen = infoReturn }
                 InfoScreen(
                     page = infoPage,
                     onBack = { screen = infoReturn },
@@ -319,7 +380,6 @@ private fun LinkoraRoot(
                 )
             }
             Screen.STORAGE -> {
-                BackHandler { screen = storageReturn }
                 StorageScreen(
                     items = items,
                     onBack = { screen = storageReturn },
@@ -348,14 +408,6 @@ private fun LinkoraRoot(
                 onResetPassword = { token, password ->
                     app.api.resetPassword(token, password)
                 },
-                googleClientId = BuildConfig.GOOGLE_CLIENT_ID,
-                onGoogleLogin = { app.api.googleLogin(it) },
-                onGoogleSignedIn = { mail ->
-                    email = mail
-                    authError = null
-                    screen = Screen.MAIN
-                    Toast.makeText(context, "Welcome to Linkora", Toast.LENGTH_SHORT).show()
-                },
                 onAuth = { create, mail, password ->
                     authBusy = true; authError = null
                     scope.launch {
@@ -365,6 +417,10 @@ private fun LinkoraRoot(
                         authBusy = false
                         result.onSuccess {
                             email = mail
+                            // Unique cartoon avatar seed, stored
+                            // with the account (derived from email,
+                            // so it is the same on every device).
+                            app.prefs.avatarSeed = mail.trim().lowercase()
                             screen = Screen.MAIN
                             Toast.makeText(context, "Welcome to Linkora", Toast.LENGTH_SHORT).show()
                         }.onFailure { authError = it.message }
@@ -397,6 +453,7 @@ private fun LinkoraRoot(
                 onOpenInfo = { page ->
                     infoPage = page; infoReturn = Screen.PROFILE; screen = Screen.INFO
                 },
+                avatarSeed = app.prefs.avatarSeed,
                 emailVerified = app.prefs.emailVerified,
                 onRefreshMe = { app.api.fetchMe() },
                 onResendVerification = { onDevToken ->
@@ -457,6 +514,7 @@ private fun LinkoraRoot(
                             recent = doneItems,
                             onOpenLibrary = { tab = Tab.LIBRARY },
                             onOpenProfile = { screen = Screen.PROFILE },
+                            avatarSeed = app.prefs.avatarSeed ?: email,
                             onToggleTheme = {
                                 themeMode = if (themeMode == ThemeMode.DARK)
                                     ThemeMode.LIGHT else ThemeMode.DARK
