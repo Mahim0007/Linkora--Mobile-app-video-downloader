@@ -15,14 +15,17 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,9 +54,7 @@ import app.linkora.data.DownloadState
 import app.linkora.data.MediaKind
 import app.linkora.data.Platform
 import app.linkora.download.DownloadService
-import app.linkora.engine.OnDevice
 import app.linkora.net.ResolveResult
-import app.linkora.player.AudioController
 import app.linkora.theme.LinkoraTheme
 import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.ThemeMode
@@ -65,6 +66,7 @@ import app.linkora.ui.InfoPage
 import app.linkora.ui.InfoScreen
 import app.linkora.ui.LibraryScreen
 import app.linkora.ui.LogoMark
+import app.linkora.ui.platformColor
 import app.linkora.ui.OnboardingScreen
 import app.linkora.ui.PlayerScreen
 import app.linkora.ui.ProfileScreen
@@ -172,7 +174,7 @@ private fun LinkoraRoot(
             homeState = HomeState.Loading(url = clean)
             // Instant title/thumbnail (oEmbed) while formats resolve.
             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                val preview = OnDevice.quickPreview(clean)
+                val preview = app.linkora.engine.OnDevice.quickPreview(clean)
                 if (preview != null) {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                         val cur = homeState
@@ -511,44 +513,29 @@ private fun LinkoraRoot(
                             onBack = { tab = Tab.LIBRARY },
                             onShare = { shareItem(it) },
                             onOpenWith = { openWithItem(it) },
-                            onSaveToGallery = { item ->
-                                scope.launch {
-                                    val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                        app.engine.saveToPublicStorage(item)
-                                    }
-                                    Toast.makeText(
-                                        context,
-                                        if (ok) "Saved to Gallery / Files" else "Could not save file",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                }
-                            },
+                            onNext = { playing = it },
                             onExtractAudio = { item ->
-                                app.engine.enqueueByUrl(
-                                    url = item.url,
-                                    title = item.title,
-                                    author = item.author,
-                                    platform = item.platform,
-                                    kind = MediaKind.AUDIO,
-                                    thumbnailUrl = item.thumbnailUrl,
+                                // P05 extract: queue MP3 320k of the same link.
+                                app.engine.enqueue(
+                                    app.linkora.data.ResolvedMedia(
+                                        url = item.url, platform = item.platform,
+                                        title = item.title, author = item.author,
+                                        durationSec = 0,
+                                        thumbnailUrl = item.thumbnailUrl,
+                                        formats = emptyList(),
+                                    ),
+                                    app.linkora.data.FormatOption(
+                                        formatId = "mp3-320", kind = MediaKind.AUDIO,
+                                        label = "MP3 \u00b7 320 kbps",
+                                        detail = "Studio audio", sizeBytes = 0,
+                                        ext = "mp3", recommended = true,
+                                    ),
                                 )
-                                Toast.makeText(
-                                    context, "Extracting MP3 audio in Library",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
+                                Toast.makeText(context,
+                                    "Extracting audio MP3 320k",
+                                    Toast.LENGTH_SHORT).show()
                                 tab = Tab.LIBRARY
                             },
-                            onRename = { id, name -> app.engine.rename(id, name) },
-                            onDelete = { item, deleteFile ->
-                                if (item.kind == MediaKind.AUDIO) AudioController.stopIfPlayingId(item.id)
-                                if (playing?.id == item.id) playing = null
-                                app.engine.delete(item, deleteFile)
-                            },
-                            onToggleFavorite = { item ->
-                                app.db.setFavorite(item.id, !item.favorite)
-                                app.engine.refresh()
-                            },
-                            onNext = { playing = it },
                         )
                     }
                 }
@@ -629,9 +616,28 @@ private fun SplashScreen() {
             Text("Linkora", color = c.ink, fontSize = 38.sp, fontWeight = FontWeight.ExtraBold)
             Spacer(Modifier.height(8.dp))
             Text("Save video & audio from any link", color = c.secondaryInk, fontSize = 15.sp)
-            Spacer(Modifier.height(14.dp))
-            Text("YouTube   Instagram   Facebook   X   Reddit",
-                color = c.mutedInk, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(16.dp))
+            // S01 platform row: one chip per supported platform.
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(Platform.YOUTUBE, Platform.INSTAGRAM, Platform.FACEBOOK,
+                    Platform.X, Platform.REDDIT).forEach { platform ->
+                    Row(
+                        Modifier.clip(RoundedCornerShape(9.dp))
+                            .background(c.surface)
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.size(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(platformColor(platform))
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(platform.label, color = c.secondaryInk,
+                            fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
             Spacer(Modifier.height(64.dp))
             LinearProgressIndicator(
                 modifier = Modifier.width(150.dp).height(4.dp)
@@ -639,7 +645,8 @@ private fun SplashScreen() {
                 color = c.accent, trackColor = c.raised,
             )
             Spacer(Modifier.height(16.dp))
-            Text("v1.0 · Studio Edition", color = c.mutedInk, fontSize = 12.sp)
+            Text("v${BuildConfig.VERSION_NAME} · Studio Edition",
+                color = c.mutedInk, fontSize = 12.sp)
         }
     }
 }
