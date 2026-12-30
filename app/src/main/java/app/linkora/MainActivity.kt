@@ -33,7 +33,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,7 +52,6 @@ import app.linkora.data.MediaKind
 import app.linkora.data.Platform
 import app.linkora.download.DownloadService
 import app.linkora.net.ResolveResult
-import app.linkora.player.AudioController
 import app.linkora.theme.LinkoraTheme
 import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.ThemeMode
@@ -85,7 +83,6 @@ class MainActivity : ComponentActivity() {
 
     private var sharedLink by mutableStateOf<String?>(null)
     private var openLibrary by mutableStateOf(false)
-    private var focusTick by mutableIntStateOf(0)
 
     private val notifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -109,19 +106,12 @@ class MainActivity : ComponentActivity() {
             // battery) or the gesture bar on any Android phone.
             Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             LinkoraRoot(
-                app, sharedLink, openLibrary, focusTick,
+                app, sharedLink, openLibrary,
                 onSharedConsumed = { sharedLink = null },
                 onLibraryOpened = { openLibrary = false },
             )
             }
         }
-    }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        // Android 10+ only grants clipboard reads when the window has focus;
-        // incrementing focusTick lets Linkora detect links copied while away.
-        if (hasFocus) focusTick++
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -145,7 +135,6 @@ private fun LinkoraRoot(
     app: LinkoraApp,
     sharedLink: String?,
     openLibrary: Boolean,
-    focusTick: Int,
     onSharedConsumed: () -> Unit,
     onLibraryOpened: () -> Unit,
 ) {
@@ -162,9 +151,7 @@ private fun LinkoraRoot(
         var playing by remember { mutableStateOf<DownloadItem?>(null) }
         var authBusy by remember { mutableStateOf(false) }
         var authError by remember { mutableStateOf<String?>(null) }
-        var email by remember {
-            mutableStateOf(if (app.prefs.isSignedIn) app.prefs.userEmail else null)
-        }
+        var email by remember { mutableStateOf(app.prefs.userEmail) }
         var infoPage by remember { mutableStateOf(InfoPage.ABOUT) }
         var infoReturn by remember { mutableStateOf(Screen.PROFILE) }
         var storageReturn by remember { mutableStateOf(Screen.PROFILE) }
@@ -180,7 +167,23 @@ private fun LinkoraRoot(
             val clean = url.trim()
             if (clean.isEmpty()) return
             linkText = clean
-            homeState = HomeState.Loading
+            homeState = HomeState.Loading(url = clean)
+            // Instant title/thumbnail (oEmbed) while formats resolve.
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val preview = app.linkora.engine.OnDevice.quickPreview(clean)
+                if (preview != null) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        val cur = homeState
+                        if (cur is HomeState.Loading && cur.url == clean) {
+                            homeState = cur.copy(
+                                previewTitle = preview.title,
+                                previewAuthor = preview.author,
+                                previewThumb = preview.thumbnailUrl,
+                            )
+                        }
+                    }
+                }
+            }
             scope.launch {
                 homeState = when (val r = app.api.resolve(clean)) {
                     is ResolveResult.Ok -> HomeState.Ready(r.media, fromClipboard)
@@ -230,20 +233,6 @@ private fun LinkoraRoot(
                 onSharedConsumed()
             }
         }
-        // Re-check clipboard whenever the user returns to Linkora on Grab tab.
-        LaunchedEffect(focusTick, screen, tab) {
-            if (focusTick > 0 && screen == Screen.MAIN && tab == Tab.GRAB &&
-                homeState !is HomeState.Loading
-            ) {
-                checkClipboard()
-            }
-        }
-        // Keep displayed signed-in state honest if a background refresh signed out.
-        LaunchedEffect(screen) {
-            if (screen == Screen.PROFILE) {
-                email = if (app.prefs.isSignedIn) app.prefs.userEmail else null
-            }
-        }
         // Download-complete notification tap -> Library tab.
         LaunchedEffect(openLibrary, screen) {
             if (openLibrary && screen != Screen.SPLASH && screen != Screen.ONBOARDING) {
@@ -251,21 +240,6 @@ private fun LinkoraRoot(
                 tab = Tab.LIBRARY
                 onLibraryOpened()
             }
-        }
-
-        fun mediaMime(item: DownloadItem): String = when {
-            item.kind == MediaKind.AUDIO && item.ext.equals("m4a", true) -> "audio/mp4"
-            item.kind == MediaKind.AUDIO -> "audio/*"
-            item.ext.equals("mp4", true) -> "video/mp4"
-            item.ext.equals("mkv", true) -> "video/x-matroska"
-            item.ext.equals("webm", true) -> "video/webm"
-            else -> "video/*"
-        }
-
-        fun deleteDownload(item: DownloadItem, deleteFile: Boolean) {
-            if (item.kind == MediaKind.AUDIO) AudioController.stopIfPlayingId(item.id)
-            if (playing?.id == item.id) playing = null
-            app.engine.delete(item, deleteFile)
         }
 
         fun shareItem(item: DownloadItem) {
@@ -278,8 +252,9 @@ private fun LinkoraRoot(
             val uri: Uri = FileProvider.getUriForFile(
                 context, "app.linkora.fileprovider", file
             )
+            val mime = if (item.ext == "mp4") "video/mp4" else "audio/*"
             val intent = Intent(Intent.ACTION_SEND).apply {
-                type = mediaMime(item)
+                type = mime
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
@@ -297,8 +272,15 @@ private fun LinkoraRoot(
             val uri: Uri = FileProvider.getUriForFile(
                 context, "app.linkora.fileprovider", file
             )
+            val mime = when {
+                item.kind == MediaKind.AUDIO -> "audio/*"
+                item.ext.equals("mp4", true) -> "video/mp4"
+                item.ext.equals("mkv", true) -> "video/x-matroska"
+                item.ext.equals("webm", true) -> "video/webm"
+                else -> "video/*"
+            }
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, mediaMime(item))
+                setDataAndType(uri, mime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             try {
@@ -339,8 +321,6 @@ private fun LinkoraRoot(
                         app.engine.refresh()
                     },
                     onDeleteAllDownloads = {
-                        AudioController.stopAll()
-                        playing = null
                         // Files + history for saved items, one refresh at the end.
                         doneItems.forEach { item ->
                             item.filePath?.let { path ->
@@ -352,113 +332,94 @@ private fun LinkoraRoot(
                     },
                 )
             }
-            Screen.AUTH -> {
-                BackHandler { authError = null; screen = Screen.MAIN }
-                AuthScreen(
-                    onBack = { authError = null; screen = Screen.MAIN },
-                    busy = authBusy, error = authError,
-                    onGuest = { authError = null; screen = Screen.MAIN },
-                    onForgotPassword = { app.api.forgotPassword(it) },
-                    onResetPassword = { token, password ->
-                        app.api.resetPassword(token, password)
-                    },
-                    googleClientId = BuildConfig.GOOGLE_CLIENT_ID,
-                    hasServer = app.api.hasServer,
-                    onClearError = { authError = null },
-                    onGoogleLogin = { app.api.googleLogin(it) },
-                    onGoogleSignedIn = { mail ->
-                        email = mail
-                        authError = null
-                        screen = Screen.MAIN
-                        Toast.makeText(context, "Welcome to Linkora", Toast.LENGTH_SHORT).show()
-                    },
-                    onAuth = { create, mail, password ->
-                        authBusy = true; authError = null
-                        scope.launch {
-                            val result = app.api.auth(
-                                if (create) "register" else "login", mail, password
-                            )
-                            authBusy = false
-                            result.onSuccess {
-                                email = mail
-                                screen = Screen.MAIN
-                                Toast.makeText(context, "Welcome to Linkora", Toast.LENGTH_SHORT).show()
-                            }.onFailure { authError = it.message }
-                        }
-                    },
-                )
-            }
-            Screen.PROFILE -> {
-                BackHandler { screen = Screen.MAIN }
-                ProfileScreen(
-                    email = email,
-                    savedCount = doneItems.size,
-                    storageBytes = doneItems.sumOf { it.totalBytes },
-                    onBack = { screen = Screen.MAIN },
-                    onSignIn = { authError = null; screen = Screen.AUTH },
-                    onSignOut = {
-                        // Revoke this device's session on the server too
-                        // (audit-logged), then clear local state.
-                        scope.launch { app.api.logout() }
-                        email = null
-                    },
-                    onSettings = { screen = Screen.SETTINGS },
-                    onHistory = { screen = Screen.MAIN; tab = Tab.LIBRARY },
-                    onToggleTheme = {
-                        themeMode = if (themeMode == ThemeMode.DARK) ThemeMode.LIGHT else ThemeMode.DARK
-                        app.prefs.themeMode = themeMode
-                    },
-                    loadActivity = { app.api.fetchAccountActivity() },
-                    onRevokeSession = { sessionId -> app.api.revokeSession(sessionId) },
-                    onOpenStorage = {
-                        storageReturn = Screen.PROFILE; screen = Screen.STORAGE
-                    },
-                    onOpenInfo = { page ->
-                        infoPage = page; infoReturn = Screen.PROFILE; screen = Screen.INFO
-                    },
-                    emailVerified = app.prefs.emailVerified,
-                    onRefreshMe = {
-                        val me = app.api.fetchMe()
-                        if (!app.prefs.isSignedIn) email = null
-                        me
-                    },
-                    onResendVerification = { onDevToken ->
-                        app.api.resendVerification(onDevToken)
-                    },
-                    onVerifyEmail = { app.api.verifyEmail(it) },
-                    onChangePassword = { current, new ->
-                        app.api.changePassword(current, new)
-                    },
-                    onDeleteAccount = { app.api.deleteAccount(it) },
-                    onAccountDeleted = {
-                        // Local session already wiped by Api.deleteAccount;
-                        // downloads/history on this phone stay untouched.
-                        email = null
-                        screen = Screen.MAIN
-                        Toast.makeText(context, "Account deleted",
-                            Toast.LENGTH_LONG).show()
-                    },
-                )
-            }
-            Screen.SETTINGS -> {
-                BackHandler { screen = Screen.PROFILE }
-                SettingsScreen(
-                    prefs = app.prefs, themeMode = themeMode,
-                    onThemeChange = { themeMode = it; app.prefs.themeMode = it },
-                    onBack = { screen = Screen.PROFILE },
-                    onOpenStorage = {
-                        storageReturn = Screen.SETTINGS; screen = Screen.STORAGE
-                    },
-                    onOpenInfo = { page ->
-                        infoPage = page; infoReturn = Screen.SETTINGS; screen = Screen.INFO
-                    },
-                )
-            }
-            Screen.MAIN -> {
-                BackHandler(enabled = tab != Tab.GRAB) {
-                    tab = if (tab == Tab.PLAYER) Tab.LIBRARY else Tab.GRAB
-                }
-                Scaffold(
+            Screen.AUTH -> AuthScreen(
+                onBack = { screen = Screen.MAIN },
+                busy = authBusy, error = authError,
+                onGuest = { screen = Screen.MAIN },
+                onForgotPassword = { app.api.forgotPassword(it) },
+                onResetPassword = { token, password ->
+                    app.api.resetPassword(token, password)
+                },
+                googleClientId = BuildConfig.GOOGLE_CLIENT_ID,
+                onGoogleLogin = { app.api.googleLogin(it) },
+                onGoogleSignedIn = { mail ->
+                    email = mail
+                    authError = null
+                    screen = Screen.MAIN
+                    Toast.makeText(context, "Welcome to Linkora", Toast.LENGTH_SHORT).show()
+                },
+                onAuth = { create, mail, password ->
+                    authBusy = true; authError = null
+                    scope.launch {
+                        val result = app.api.auth(
+                            if (create) "register" else "login", mail, password
+                        )
+                        authBusy = false
+                        result.onSuccess {
+                            email = mail
+                            screen = Screen.MAIN
+                            Toast.makeText(context, "Welcome to Linkora", Toast.LENGTH_SHORT).show()
+                        }.onFailure { authError = it.message }
+                    }
+                },
+            )
+            Screen.PROFILE -> ProfileScreen(
+                email = email,
+                savedCount = doneItems.size,
+                storageBytes = doneItems.sumOf { it.totalBytes },
+                onBack = { screen = Screen.MAIN },
+                onSignIn = { screen = Screen.AUTH },
+                onSignOut = {
+                    // Revoke this device's session on the server too
+                    // (audit-logged), then clear local state.
+                    scope.launch { app.api.logout() }
+                    email = null
+                },
+                onSettings = { screen = Screen.SETTINGS },
+                onHistory = { screen = Screen.MAIN; tab = Tab.LIBRARY },
+                onToggleTheme = {
+                    themeMode = if (themeMode == ThemeMode.DARK) ThemeMode.LIGHT else ThemeMode.DARK
+                    app.prefs.themeMode = themeMode
+                },
+                loadActivity = { app.api.fetchAccountActivity() },
+                onRevokeSession = { sessionId -> app.api.revokeSession(sessionId) },
+                onOpenStorage = {
+                    storageReturn = Screen.PROFILE; screen = Screen.STORAGE
+                },
+                onOpenInfo = { page ->
+                    infoPage = page; infoReturn = Screen.PROFILE; screen = Screen.INFO
+                },
+                emailVerified = app.prefs.emailVerified,
+                onRefreshMe = { app.api.fetchMe() },
+                onResendVerification = { onDevToken ->
+                    app.api.resendVerification(onDevToken)
+                },
+                onVerifyEmail = { app.api.verifyEmail(it) },
+                onChangePassword = { current, new ->
+                    app.api.changePassword(current, new)
+                },
+                onDeleteAccount = { app.api.deleteAccount(it) },
+                onAccountDeleted = {
+                    // Local session already wiped by Api.deleteAccount;
+                    // downloads/history on this phone stay untouched.
+                    email = null
+                    screen = Screen.MAIN
+                    Toast.makeText(context, "Account deleted",
+                        Toast.LENGTH_LONG).show()
+                },
+            )
+            Screen.SETTINGS -> SettingsScreen(
+                prefs = app.prefs, themeMode = themeMode,
+                onThemeChange = { themeMode = it; app.prefs.themeMode = it },
+                onBack = { screen = Screen.PROFILE },
+                onOpenStorage = {
+                    storageReturn = Screen.SETTINGS; screen = Screen.STORAGE
+                },
+                onOpenInfo = { page ->
+                    infoPage = page; infoReturn = Screen.SETTINGS; screen = Screen.INFO
+                },
+            )
+            Screen.MAIN -> Scaffold(
                 containerColor = c.canvas,
                 bottomBar = { BottomNav(tab) { tab = it } },
             ) { padding ->
@@ -479,14 +440,12 @@ private fun LinkoraRoot(
                             },
                             onClear = { homeState = HomeState.Idle; linkText = "" },
                             onResolve = { resolve(it) },
-                            onDownload = { media, format, saveToGallery ->
-                                app.engine.enqueue(media, format, saveToGallery)
+                            onDownload = { media, format ->
+                                app.engine.enqueue(media, format)
                                 Toast.makeText(context, "Added to download queue",
                                     Toast.LENGTH_SHORT).show()
                                 tab = Tab.LIBRARY
                             },
-                            defaultQuality = app.prefs.defaultQuality,
-                            defaultAudio = app.prefs.defaultAudio,
                             recent = doneItems,
                             onOpenLibrary = { tab = Tab.LIBRARY },
                             onOpenProfile = { screen = Screen.PROFILE },
@@ -499,7 +458,7 @@ private fun LinkoraRoot(
                             onShareItem = { shareItem(it) },
                             onOpenWithItem = { openWithItem(it) },
                             onDeleteItem = { item, deleteFile ->
-                                deleteDownload(item, deleteFile)
+                                app.engine.delete(item, deleteFile)
                             },
                             onRenameItem = { id, name -> app.engine.rename(id, name) },
                             onToggleFavoriteItem = { item ->
@@ -534,7 +493,7 @@ private fun LinkoraRoot(
                             onPause = { app.engine.pause(it) },
                             onResume = { app.engine.resume(it) },
                             onCancel = { app.engine.cancel(it) },
-                            onDelete = { item, deleteFile -> deleteDownload(item, deleteFile) },
+                            onDelete = { item, deleteFile -> app.engine.delete(item, deleteFile) },
                             onOpenWith = { openWithItem(it) },
                             onRename = { id, name -> app.engine.rename(id, name) },
                             onShare = { shareItem(it) },
@@ -550,17 +509,10 @@ private fun LinkoraRoot(
                             onBack = { tab = Tab.LIBRARY },
                             onShare = { shareItem(it) },
                             onOpenWith = { openWithItem(it) },
-                            onRename = { id, name -> app.engine.rename(id, name) },
-                            onDelete = { item, deleteFile -> deleteDownload(item, deleteFile) },
-                            onToggleFavorite = { item ->
-                                app.db.setFavorite(item.id, !item.favorite)
-                                app.engine.refresh()
-                            },
                             onNext = { playing = it },
                         )
                     }
                 }
-            }
             }
         }
 
@@ -648,7 +600,7 @@ private fun SplashScreen() {
                 color = c.accent, trackColor = c.raised,
             )
             Spacer(Modifier.height(16.dp))
-            Text("v${BuildConfig.VERSION_NAME} · Studio Edition", color = c.mutedInk, fontSize = 12.sp)
+            Text("v1.0 · Studio Edition", color = c.mutedInk, fontSize = 12.sp)
         }
     }
 }
