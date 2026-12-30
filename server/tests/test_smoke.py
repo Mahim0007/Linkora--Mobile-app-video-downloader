@@ -169,3 +169,32 @@ def test_job_validation(tmp_path):
                   "format_id": "audio-mp3-320", "kind": "video"},
         )
         assert mismatch.status_code == 422
+
+
+def test_job_ownership_and_error_hiding(tmp_path):
+    with make_client(tmp_path) as client:
+        owner = {"X-Device-Id": "owner-device-1234"}
+        stranger = {"X-Device-Id": "stranger-device-99"}
+        created = client.post(
+            "/api/jobs",
+            json={"url": "https://www.youtube.com/watch?v=x",
+                  "format_id": "137", "kind": "video"},
+            headers=owner,
+        )
+        assert created.status_code == 202
+        job_id = created.json()["job_id"]
+        # Owner can poll; a stranger cannot even confirm the job exists.
+        assert client.get(f"/api/jobs/{job_id}", headers=owner).status_code == 200
+        assert client.get(f"/api/jobs/{job_id}", headers=stranger).status_code == 404
+        # Validation errors must not echo submitted values back.
+        bad = client.post(
+            "/api/auth/register",
+            json={"email": "not-an-email", "password": "Sup3rSecretValue!"},
+        )
+        assert "Sup3rSecretValue" not in bad.text
+        # Unknown fields are rejected.
+        extra = client.post(
+            "/api/resolve",
+            json={"url": "https://www.youtube.com/watch?v=x", "admin": True},
+        )
+        assert extra.status_code == 422

@@ -37,7 +37,8 @@ class Job:
     platform: str
     format_id: str
     kind: str
-    owner_key: str  # hash of user id or guest device/ip; never exposed
+    owner_key: str  # first creator; kept for logging/debug, never exposed
+    owner_keys: set[str] = field(default_factory=set)  # all actors allowed to poll
     status: str = "queued"  # queued|processing|ready|failed|expired
     progress: float = 0.0
     error: str | None = None
@@ -79,6 +80,7 @@ class JobManager:
             existing = self.jobs.get(existing_id)
             if existing and existing.status in ("queued", "processing", "ready"):
                 existing.waiters += 1
+                existing.owner_keys.add(owner_key)
                 return existing
 
         active = sum(1 for j in self.jobs.values() if j.status in ("queued", "processing"))
@@ -93,6 +95,7 @@ class JobManager:
             format_id=format_id,
             kind=kind,
             owner_key=owner_key,
+            owner_keys={owner_key},
         )
         self.jobs[job.id] = job
         self._by_dedupe[dedupe_key] = job.id
@@ -142,7 +145,13 @@ class JobManager:
                 job.status = "ready"
             except Exception as exc:  # worker must never crash the process
                 job.status = "failed"
-                job.error = str(exc)[:300]
+                # Only curated ResolveError messages reach clients; anything
+                # else (paths, tracebacks, library internals) stays server-side.
+                job.error = (
+                    str(exc)[:300]
+                    if isinstance(exc, ytdlp_service.ResolveError)
+                    else "Download failed. Please try again."
+                )
                 shutil.rmtree(output_dir, ignore_errors=True)
                 self._by_dedupe.pop(job.dedupe_key, None)
             finally:

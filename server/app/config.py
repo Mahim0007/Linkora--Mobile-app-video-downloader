@@ -96,4 +96,12 @@ class Settings:
             self.secret_key = secrets.token_urlsafe(48)
         if self.env == "production" and len(self.secret_key) < 32:
             raise RuntimeError("LINKORA_SECRET_KEY is too short (need >= 32 chars)")
+        if self.env == "production" and "replace" in self.secret_key.lower():
+            raise RuntimeError("LINKORA_SECRET_KEY is still the .env.example placeholder")
+        if "*" in self.cors_origins:
+            raise RuntimeError("LINKORA_CORS_ORIGINS must list exact origins, never '*'")
+        if self.env == "production" and any(
+            not origin.startswith("https://") for origin in self.cors_origins
+        ):
+            raise RuntimeError("Production CORS origins must be https://")
         Path(self.download_dir).mkdir(parents=True, exist_ok=True)

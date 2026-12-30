@@ -15,6 +15,7 @@ import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
@@ -71,9 +72,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         yield
         await job_manager.stop()
 
+    is_prod = settings.env == "production"
     app = FastAPI(title="Linkora API", version="1.0.0", lifespan=lifespan,
-                  docs_url="/docs" if settings.env != "production" else None,
-                  redoc_url=None)
+                  docs_url=None if is_prod else "/docs",
+                  redoc_url=None,
+                  openapi_url=None if is_prod else "/openapi.json")
+
+    # Hide internals: validation errors must not echo submitted values
+    # (FastAPI's default includes the raw input, e.g. a password), and
+    # unexpected errors return a generic message, never a traceback.
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(_request: Request, _exc: RequestValidationError):
+        return JSONResponse(
+            {"detail": "Invalid request. Check the fields and try again."},
+            status_code=422,
+        )
+
+    @app.exception_handler(Exception)
+    async def _unhandled_error(request: Request, exc: Exception):
+        logger.exception("unhandled error path=%s", request.url.path)
+        return JSONResponse(
+            {"detail": "Something went wrong. Please try again."},
+            status_code=500,
+        )
     app.state.settings = settings
     app.state.db = db
     app.state.cache = cache
@@ -96,7 +117,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request_id = uuid.uuid4().hex[:16]
         started = time.monotonic()
         content_length = request.headers.get("content-length")
-        if content_length and int(content_length) > settings.max_request_bytes:
+        try:
+            declared = int(content_length) if content_length else 0
+        except ValueError:
+            return JSONResponse({"detail": "Bad request."}, status_code=400)
+        if declared > settings.max_request_bytes:
             return JSONResponse({"detail": "Request too large."}, status_code=413)
         ip = _client_ip(request, settings)
         allowed, retry_after = limiter.allow(
@@ -231,12 +256,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def job_status(job_id: str, request: Request):
         job = job_manager.get(job_id)
         actor, _ = actor_key(request)
-        # 404 (not 403) for other people's jobs: do not confirm they exist.
-        # Deduped jobs may be viewed by any actor who created an identical
-        # request; the signed file token is still required to fetch bytes.
-        if job is None:
+        # Only actors who created this job (including via dedupe of an
+        # identical request) may poll it — the response contains the signed
+        # download URL. Everyone else gets 404, not 403, so job existence
+        # is not confirmed to strangers.
+        if job is None or actor not in job.owner_keys:
             raise HTTPException(404, "Job not found.")
-        _ = actor
         return _job_view(job)
 
     @app.get("/api/jobs/{job_id}/file")
@@ -308,7 +333,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return _issue_tokens(int(user["id"]))
 
     @app.post("/api/auth/refresh")
-    async def refresh(payload: RefreshRequest):
+    async def refresh(payload: RefreshRequest, request: Request):
+        enforce_limit(f"refresh:{_client_ip(request, settings)}", 60, 3600)
         new_refresh = secrets.token_urlsafe(48)
         user_id = await asyncio.to_thread(
             db.rotate_refresh_token, payload.refresh_token, new_refresh,
@@ -324,7 +350,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     @app.post("/api/auth/logout")
-    async def logout(payload: RefreshRequest):
+    async def logout(payload: RefreshRequest, request: Request):
+        enforce_limit(f"logout:{_client_ip(request, settings)}", 60, 3600)
         await asyncio.to_thread(db.revoke_refresh_family, payload.refresh_token)
         return {"status": "signed_out"}
 

@@ -7,7 +7,7 @@ RUN apt-get update \
 
 WORKDIR /srv/linkora
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt "psycopg[binary]>=3.2"
+RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 

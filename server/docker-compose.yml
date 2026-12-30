@@ -23,7 +23,13 @@ services:
     # Resource caps keep one bad job from starving the box.
     mem_limit: 2g
     cpus: 1.5
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
 
+  # No published ports for redis/postgres: reachable only on the compose
+  # network by the api service. Never add ports: here.
   redis:
     image: redis:7-alpine
     restart: unless-stopped

@@ -17,7 +17,7 @@ Cloudflare).
 | GET | `/health` | – | Liveness + cache backend |
 | POST | `/api/resolve` | guest or user | `{url}` → title/thumbnail/duration + video qualities (with sizes) + MP3/M4A options |
 | POST | `/api/jobs` | guest or user | `{url, format_id, kind}` → `202` + job (queued; identical requests dedupe) |
-| GET | `/api/jobs/{id}` | – | Status, progress %, queue position; when `ready`, a signed `download_url` |
+| GET | `/api/jobs/{id}` | creator only | Status, progress %, queue position; when `ready`, a signed `download_url`. Only the user/guest-device that created the job may poll it (others get 404) |
 | GET | `/api/jobs/{id}/file?token=…` | signed token | Stream the finished file (token expires in 10 min by default) |
 | POST | `/api/auth/register` | – | `{email, password}` → access + refresh tokens |
 | POST | `/api/auth/login` | – | Login (rate-limited, progressive delay, lockout) |
@@ -140,11 +140,13 @@ The yt-dlp resolver is stubbed in tests, so no network is needed.
    the API port is bound to localhost behind the proxy/tunnel.
 4. Firewall: allow SSH (key-only) and, if not using a tunnel, 80/443.
    Block outbound traffic to private/metadata ranges from the containers.
-5. Backups: snapshot the Postgres volume (or `pg_dump` cron) and test a
-   restore. Job files are disposable by design.
-6. Keep yt-dlp fresh — extractors break when platforms change:
-   `docker compose build --no-cache api` on a schedule, or pin and bump
-   `yt-dlp` in `requirements.txt` deliberately.
+5. Backups: install the daily cron from `scripts/backup-db.sh` (14-day
+   retention), copy `backups/` off the VM, and test a restore once.
+   Job files are disposable by design.
+6. Keeping packages fresh: yt-dlp extractors break when platforms change,
+   so bump `yt-dlp` in `requirements.txt` often and rebuild
+   (`docker compose build --no-cache api`) on a schedule; review the other
+   pins monthly. Full audit: `../docs/security-checklist.md`.
 
 ## Configuration
 

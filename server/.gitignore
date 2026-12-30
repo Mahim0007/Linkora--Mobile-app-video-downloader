@@ -6,3 +6,4 @@ linkora.db-*
 downloads/
 .pytest_cache/
 .venv/
+backups/

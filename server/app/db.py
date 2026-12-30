@@ -6,6 +6,7 @@ least-privilege in production (no DDL/superuser rights at runtime).
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 import time
@@ -33,6 +34,11 @@ class Database:
             self._sqlite.row_factory = sqlite3.Row
             self._sqlite.execute("PRAGMA journal_mode=WAL")
             self._sqlite.execute("PRAGMA foreign_keys=ON")
+            # The DB holds password hashes + token hashes: owner-only file.
+            try:
+                os.chmod(settings.sqlite_path, 0o600)
+            except OSError:
+                pass
         self._init_schema()
 
     # -- low-level helpers -------------------------------------------------
