@@ -715,56 +715,6 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
             }
         }
 
-    // -- Google sign-in ----------------------------------------------------
-
-    /**
-     * Exchange a Google ID token for a Linkora session. The token itself
-     * is obtained by the Credential Manager flow, which is only wired up
-     * when BuildConfig.GOOGLE_CLIENT_ID is configured (see README) — this
-     * method is ready for it. Returns the account email (fetched from
-     * /api/me, since the token response carries no email).
-     */
-    suspend fun googleLogin(idToken: String): Result<String> =
-        withContext(Dispatchers.IO) {
-            if (!hasServer) return@withContext Result.failure(IOException(
-                    "Google account verified, but the Linkora account " +
-                        "server isn't live yet, so sign-in can't finish. " +
-                        "Guest downloading works fully."))
-            try {
-                val resp = postJson(
-                    "/api/auth/google",
-                    JSONObject().put("id_token", idToken)
-                        .put("device_name", deviceName()),
-                    authed = false,
-                )
-                if (resp.code == 501) {
-                    return@withContext Result.failure(IOException(
-                        "Google sign-in is not configured on the server yet."))
-                }
-                if (!resp.isSuccessful) {
-                    return@withContext Result.failure(
-                        serverError(resp, "Google sign-in failed"))
-                }
-                val j = JSONObject(resp.text)
-                prefs.accessToken = j.optString("access_token").ifEmpty { null }
-                prefs.refreshToken = j.optString("refresh_token").ifEmpty { null }
-                prefs.sessionId = j.optString("session_id").ifEmpty { null }
-                if (j.has("email_verified")) {
-                    prefs.emailVerified = j.optBoolean("email_verified")
-                }
-                // isSignedIn needs an email; fetch it before reporting success.
-                val me = fetchMeInternal(requireSignedIn = false)
-                if (me == null || me.email.isEmpty()) {
-                    prefs.signOut()
-                    return@withContext Result.failure(
-                        IOException("Google sign-in failed. Try again."))
-                }
-                Result.success(me.email)
-            } catch (e: IOException) {
-                Result.failure(IOException("No internet connection."))
-            }
-        }
-
     // -- push tokens (registration only; no FCM in the app yet) -----------
 
     suspend fun registerPushToken(token: String): Boolean =
