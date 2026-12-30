@@ -1,6 +1,5 @@
 package app.linkora.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,7 +24,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -96,6 +98,7 @@ fun LibraryScreen(
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("All") }
     var sort by remember { mutableStateOf(LibrarySort.NEWEST) }
+    var sortOpen by remember { mutableStateOf(false) }
     var optionsFor by remember { mutableStateOf<DownloadItem?>(null) }
     var downloadingFor by remember { mutableStateOf<DownloadItem?>(null) }
     var selecting by remember { mutableStateOf(false) }
@@ -154,8 +157,6 @@ fun LibraryScreen(
         selecting = false
         selectedIds = emptySet()
     }
-
-    BackHandler(enabled = selecting) { exitSelecting() }
 
     LazyColumn(
         Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 18.dp),
@@ -278,28 +279,48 @@ fun LibraryScreen(
                 }
             }
             Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Sort", color = c.mutedInk, fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(10.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(LibrarySort.entries) { option ->
+            // Single sort bar; tap expands the options vertically,
+            // tap again (or pick one) collapses it.
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    .background(c.surface)
+                    .border(1.dp, c.border, RoundedCornerShape(16.dp)),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().clickable { sortOpen = !sortOpen }
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Sort", color = c.mutedInk, fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(12.dp))
+                    Text(sort.label, color = c.ink, fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f))
+                    Icon(
+                        if (sortOpen) Icons.Filled.KeyboardArrowUp
+                        else Icons.Filled.KeyboardArrowDown,
+                        if (sortOpen) "Collapse sort options"
+                        else "Expand sort options",
+                        tint = c.secondaryInk, modifier = Modifier.size(22.dp),
+                    )
+                }
+                if (sortOpen) {
+                    LibrarySort.entries.forEach { option ->
                         val sel = sort == option
-                        Box(
-                            Modifier.clip(RoundedCornerShape(999.dp))
-                                .background(if (sel) c.accentSoft else c.surface)
-                                .border(
-                                    1.dp, if (sel) c.accent else c.border,
-                                    RoundedCornerShape(999.dp),
-                                )
-                                .clickable { sort = option }
-                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .background(if (sel) c.accentSoft else Color.Transparent)
+                                .clickable { sort = option; sortOpen = false }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                option.label, fontSize = 12.5.sp,
+                            Text(option.label, fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (sel) c.accent else c.secondaryInk,
-                            )
+                                color = if (sel) c.accent else c.ink,
+                                modifier = Modifier.weight(1f))
+                            if (sel) Icon(Icons.Filled.Check, "Selected",
+                                tint = c.accent, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -392,18 +413,9 @@ fun LibraryScreen(
         if (failed.isNotEmpty()) {
             item { SectionTitle("Failed") }
             items(failed, key = { it.id }) { item ->
-                Column {
-                    DownloadRow(item, onClick = { onResume(item.id) }) {
-                        Icon(Icons.Filled.Refresh, "Retry", tint = c.accent,
-                            modifier = Modifier.size(22.dp).clickable { onResume(item.id) })
-                    }
-                    if (!item.error.isNullOrBlank()) {
-                        Text(
-                            item.error, color = c.accent, fontSize = 12.sp,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 14.dp, top = 4.dp, end = 14.dp),
-                        )
-                    }
+                DownloadRow(item, onClick = { onResume(item.id) }) {
+                    Icon(Icons.Filled.Refresh, "Retry", tint = c.accent,
+                        modifier = Modifier.size(22.dp).clickable { onResume(item.id) })
                 }
             }
         }
@@ -533,12 +545,10 @@ private fun ActiveDownloadCard(
                     "${item.platform.label} · ${item.formatLabel} · " +
                         when (item.state) {
                             DownloadState.DOWNLOADING -> "Saving"
-                            DownloadState.PAUSED ->
-                                if (!item.error.isNullOrBlank()) item.error else "Paused"
+                            DownloadState.PAUSED -> "Paused"
                             else -> "Waiting in queue"
                         },
                     color = c.accent, fontSize = 12.5.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             Box(
