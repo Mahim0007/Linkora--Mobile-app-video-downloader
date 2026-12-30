@@ -1,5 +1,6 @@
 package app.linkora.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,7 +31,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,15 +53,62 @@ import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.PlatformColors
 import coil.compose.AsyncImage
 
+/**
+ * Kaiser's Linkora logo: pink-red gradient rounded square, white
+ * chain-link above a download arrow + tray. Drawn with Canvas so it
+ * matches the supplied artwork at every size (header, splash, auth).
+ */
 @Composable
 fun LogoMark(size: Int = 34) {
-    val c = LocalLinkoraColors.current
     Box(
         Modifier.size(size.dp).clip(RoundedCornerShape((size / 3.4).dp))
-            .background(Brush.linearGradient(listOf(Color(0xFFFF2D55), Color(0xFFE1306C)))),
+            .background(Brush.linearGradient(listOf(Color(0xFFFF2D55), Color(0xFFD81B60)))),
         contentAlignment = Alignment.Center,
     ) {
-        Text("L", color = Color.White, fontWeight = FontWeight.Black, fontSize = (size * 0.52).sp)
+        Canvas(Modifier.size((size * 0.78f).dp)) {
+            val w = this.size.width
+            val h = this.size.height
+            val stroke = w * 0.11f
+            // Two interlocking chain links, rotated -45 degrees.
+            rotate(-45f, pivot = Offset(w * 0.5f, h * 0.34f)) {
+                drawRoundRect(
+                    color = Color.White,
+                    topLeft = Offset(w * 0.08f, h * 0.16f),
+                    size = Size(w * 0.52f, h * 0.36f),
+                    cornerRadius = CornerRadius(h * 0.18f, h * 0.18f),
+                    style = Stroke(width = stroke, cap = StrokeCap.Round),
+                )
+                drawRoundRect(
+                    color = Color.White,
+                    topLeft = Offset(w * 0.40f, h * 0.16f),
+                    size = Size(w * 0.52f, h * 0.36f),
+                    cornerRadius = CornerRadius(h * 0.18f, h * 0.18f),
+                    style = Stroke(width = stroke, cap = StrokeCap.Round),
+                )
+            }
+            // Download arrow.
+            val arrow = Path().apply {
+                moveTo(w * 0.44f, h * 0.52f)
+                lineTo(w * 0.56f, h * 0.52f)
+                lineTo(w * 0.56f, h * 0.68f)
+                lineTo(w * 0.66f, h * 0.68f)
+                lineTo(w * 0.50f, h * 0.84f)
+                lineTo(w * 0.34f, h * 0.68f)
+                lineTo(w * 0.44f, h * 0.68f)
+                close()
+            }
+            drawPath(arrow, Color.White)
+            // Tray.
+            val tray = Path().apply {
+                moveTo(w * 0.16f, h * 0.78f)
+                lineTo(w * 0.16f, h * 0.92f)
+                quadraticTo(w * 0.16f, h * 0.98f, w * 0.24f, h * 0.98f)
+                lineTo(w * 0.76f, h * 0.98f)
+                quadraticTo(w * 0.84f, h * 0.98f, w * 0.84f, h * 0.92f)
+                lineTo(w * 0.84f, h * 0.78f)
+            }
+            drawPath(tray, Color.White, style = Stroke(width = stroke, cap = StrokeCap.Round))
+        }
     }
 }
 
