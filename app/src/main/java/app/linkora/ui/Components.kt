@@ -50,6 +50,7 @@ import app.linkora.data.Platform
 import app.linkora.data.formatBytes
 import app.linkora.data.youtubeThumbnailUrl
 import app.linkora.theme.LocalLinkoraColors
+import app.linkora.theme.MonoFont
 import app.linkora.theme.PlatformColors
 import coil.compose.AsyncImage
 
@@ -184,7 +185,8 @@ enum class Tab(val label: String) { GRAB("Grab"), LIBRARY("Library"), PLAYER("Pl
 fun BottomNav(current: Tab, onSelect: (Tab) -> Unit) {
     val c = LocalLinkoraColors.current
     Row(
-        Modifier.fillMaxWidth().background(c.surface)
+        Modifier.fillMaxWidth().background(c.canvas)
+            .border(0.5.dp, c.border)
             .padding(horizontal = 24.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -271,7 +273,7 @@ fun DownloadRow(
             Spacer(Modifier.height(2.dp))
             Text(
                 "${item.platform.label} · ${item.formatLabel} · ${formatBytes(item.totalBytes)}",
-                color = c.secondaryInk, fontSize = 12.5.sp,
+                color = c.secondaryInk, fontSize = 12.5.sp, fontFamily = MonoFont,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
@@ -280,7 +282,10 @@ fun DownloadRow(
 }
 
 @Composable
-fun PrimaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+fun PrimaryButton(
+    text: String, enabled: Boolean = true,
+    showDownloadIcon: Boolean = false, onClick: () -> Unit,
+) {
     val c = LocalLinkoraColors.current
     Box(
         Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(16.dp))
@@ -288,7 +293,33 @@ fun PrimaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
             .clickable(enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = c.onAccent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (showDownloadIcon) {
+                Icon(Icons.Filled.Download, null, tint = c.onAccent,
+                    modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(text, color = c.onAccent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+/** Design D01: white Download button with dark text on the media card. */
+@Composable
+fun WhiteButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val c = LocalLinkoraColors.current
+    Box(
+        Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(16.dp))
+            .background(if (enabled) c.ink else c.subtle)
+            .clickable(enabled = enabled) { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Download, null, tint = c.canvas,
+                modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(text, color = c.canvas, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        }
     }
 }
 
