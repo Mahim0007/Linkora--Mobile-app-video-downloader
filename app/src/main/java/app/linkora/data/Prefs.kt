@@ -76,6 +76,13 @@ class Prefs(context: Context) {
         get() = sp.getString("email", null)
         set(v) = sp.edit().putString("email", v).apply()
 
+    /** Seed for the generated cartoon avatar (the account email,
+     *  lowercased). Stored with the account so the avatar is stable;
+     *  being derived from the email it matches on any device. */
+    var avatarSeed: String?
+        get() = sp.getString("avatar_seed", null)
+        set(v) = sp.edit().putString("avatar_seed", v).apply()
+
     // Auth tokens are encrypted with an Android Keystore key (AES-256-GCM)
     // before touching SharedPreferences, so a copied prefs file (backup,
     // rooted device, debug bridge) does not hand over a usable session.
@@ -114,7 +121,8 @@ class Prefs(context: Context) {
         }
 
     fun signOut() {
-        sp.edit().remove("email").remove("access").remove("refresh")
+        sp.edit().remove("email").remove("avatar_seed")
+            .remove("access").remove("refresh")
             .remove("session_id").remove("email_verified").apply()
     }
 }
