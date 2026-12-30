@@ -1,0 +1,15 @@
+*.iml
+.gradle/
+local.properties
+/build/
+/app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+__pycache__/
+*.pyc
+.env
+server/data/
+server/downloads/
+.idea/
+.DS_Store

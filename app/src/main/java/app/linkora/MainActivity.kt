@@ -1,0 +1,314 @@
+package app.linkora
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import app.linkora.data.DownloadItem
+import app.linkora.data.DownloadState
+import app.linkora.data.Platform
+import app.linkora.net.ResolveResult
+import app.linkora.theme.LinkoraTheme
+import app.linkora.theme.LocalLinkoraColors
+import app.linkora.theme.ThemeMode
+import app.linkora.ui.AuthScreen
+import app.linkora.ui.BottomNav
+import app.linkora.ui.HomeScreen
+import app.linkora.ui.HomeState
+import app.linkora.ui.LibraryScreen
+import app.linkora.ui.LogoMark
+import app.linkora.ui.PlayerScreen
+import app.linkora.ui.ProfileScreen
+import app.linkora.ui.SettingsScreen
+import app.linkora.ui.Tab
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.File
+
+private enum class Screen { SPLASH, MAIN, AUTH, PROFILE, SETTINGS }
+
+class MainActivity : ComponentActivity() {
+
+    private var sharedLink by mutableStateOf<String?>(null)
+
+    private val notifPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        sharedLink = extractSharedLink(intent)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val app = application as LinkoraApp
+        setContent { LinkoraRoot(app, sharedLink) { sharedLink = null } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        sharedLink = extractSharedLink(intent)
+    }
+
+    private fun extractSharedLink(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_SEND) return null
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return null
+        return Regex("https?://\\S+").find(text)?.value
+    }
+}
+
+@Composable
+private fun LinkoraRoot(app: LinkoraApp, sharedLink: String?, onSharedConsumed: () -> Unit) {
+    var themeMode by remember { mutableStateOf(app.prefs.themeMode) }
+    LinkoraTheme(themeMode) {
+        val c = LocalLinkoraColors.current
+        val scope = rememberCoroutineScope()
+        val context = LocalContext.current
+
+        var screen by remember { mutableStateOf(Screen.SPLASH) }
+        var tab by remember { mutableStateOf(Tab.GRAB) }
+        var homeState by remember { mutableStateOf<HomeState>(HomeState.Idle) }
+        var linkText by remember { mutableStateOf("") }
+        var playing by remember { mutableStateOf<DownloadItem?>(null) }
+        var authBusy by remember { mutableStateOf(false) }
+        var authError by remember { mutableStateOf<String?>(null) }
+        var email by remember { mutableStateOf(app.prefs.userEmail) }
+
+        val items by app.engine.items.collectAsState()
+        val speeds by app.engine.speeds.collectAsState()
+        val doneItems = items.filter { it.state == DownloadState.DONE }
+
+        fun resolve(url: String, fromClipboard: Boolean = false) {
+            val clean = url.trim()
+            if (clean.isEmpty()) return
+            linkText = clean
+            homeState = HomeState.Loading
+            scope.launch {
+                homeState = when (val r = app.api.resolve(clean)) {
+                    is ResolveResult.Ok -> HomeState.Ready(r.media, fromClipboard)
+                    is ResolveResult.Error -> HomeState.Failed(r.kind, r.message)
+                }
+            }
+        }
+
+        fun checkClipboard() {
+            if (!app.prefs.clipboardDetect) return
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip: ClipData = cm.primaryClip ?: return
+            if (clip.itemCount == 0) return
+            val text = clip.getItemAt(0)?.coerceToText(context)?.toString()?.trim() ?: return
+            val url = Regex("https?://\\S+").find(text)?.value ?: return
+            if (Platform.fromUrl(url) == Platform.UNKNOWN) return
+            val hash = url.hashCode()
+            if (hash == app.prefs.lastClipboardHash) return  // don't repeat the popup
+            app.prefs.lastClipboardHash = hash
+            resolve(url, fromClipboard = true)
+        }
+
+        LaunchedEffect(Unit) {
+            delay(1400)
+            screen = Screen.MAIN
+            if (sharedLink != null) {
+                resolve(sharedLink)
+                onSharedConsumed()
+            } else {
+                checkClipboard()
+            }
+        }
+        LaunchedEffect(sharedLink) {
+            if (sharedLink != null && screen == Screen.MAIN) {
+                resolve(sharedLink)
+                onSharedConsumed()
+            }
+        }
+
+        fun shareItem(item: DownloadItem) {
+            val path = item.filePath ?: return
+            val file = File(path)
+            if (!file.exists()) {
+                Toast.makeText(context, "File not found on device", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val uri: Uri = FileProvider.getUriForFile(
+                context, "app.linkora.fileprovider", file
+            )
+            val mime = if (item.ext == "mp4") "video/mp4" else "audio/*"
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Share file"))
+        }
+
+        when (screen) {
+            Screen.SPLASH -> SplashScreen()
+            Screen.AUTH -> AuthScreen(
+                onBack = { screen = Screen.MAIN },
+                busy = authBusy, error = authError,
+                onGuest = { screen = Screen.MAIN },
+                onAuth = { create, mail, password ->
+                    authBusy = true; authError = null
+                    scope.launch {
+                        val result = app.api.auth(
+                            if (create) "register" else "login", mail, password
+                        )
+                        authBusy = false
+                        result.onSuccess {
+                            email = mail
+                            screen = Screen.MAIN
+                            Toast.makeText(context, "Welcome to Linkora", Toast.LENGTH_SHORT).show()
+                        }.onFailure { authError = it.message }
+                    }
+                },
+            )
+            Screen.PROFILE -> ProfileScreen(
+                email = email,
+                savedCount = doneItems.size,
+                storageBytes = doneItems.sumOf { it.totalBytes },
+                onBack = { screen = Screen.MAIN },
+                onSignIn = { screen = Screen.AUTH },
+                onSignOut = {
+                    app.prefs.signOut(); email = null
+                },
+                onSettings = { screen = Screen.SETTINGS },
+                onHistory = { screen = Screen.MAIN; tab = Tab.LIBRARY },
+                onToggleTheme = {
+                    themeMode = if (themeMode == ThemeMode.DARK) ThemeMode.LIGHT else ThemeMode.DARK
+                    app.prefs.themeMode = themeMode
+                },
+            )
+            Screen.SETTINGS -> SettingsScreen(
+                prefs = app.prefs, themeMode = themeMode,
+                onThemeChange = { themeMode = it; app.prefs.themeMode = it },
+                onBack = { screen = Screen.PROFILE },
+            )
+            Screen.MAIN -> Scaffold(
+                containerColor = c.canvas,
+                bottomBar = { BottomNav(tab) { tab = it } },
+            ) { padding ->
+                Box(Modifier.padding(padding)) {
+                    when (tab) {
+                        Tab.GRAB -> HomeScreen(
+                            state = homeState,
+                            linkText = linkText,
+                            onLinkChange = { linkText = it },
+                            onPaste = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE)
+                                        as ClipboardManager
+                                val text = cm.primaryClip?.takeIf { it.itemCount > 0 }
+                                    ?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                                if (text.isNotBlank()) resolve(text) else
+                                    Toast.makeText(context, "Clipboard is empty",
+                                        Toast.LENGTH_SHORT).show()
+                            },
+                            onClear = { homeState = HomeState.Idle; linkText = "" },
+                            onResolve = { resolve(it) },
+                            onDownload = { media, format ->
+                                app.engine.enqueue(media, format)
+                                Toast.makeText(context, "Added to download queue",
+                                    Toast.LENGTH_SHORT).show()
+                                tab = Tab.LIBRARY
+                            },
+                            recent = doneItems,
+                            onOpenLibrary = { tab = Tab.LIBRARY },
+                            onOpenProfile = { screen = Screen.PROFILE },
+                            onToggleTheme = {
+                                themeMode = if (themeMode == ThemeMode.DARK)
+                                    ThemeMode.LIGHT else ThemeMode.DARK
+                                app.prefs.themeMode = themeMode
+                            },
+                            onPlayItem = { playing = it; tab = Tab.PLAYER },
+                        )
+                        Tab.LIBRARY -> LibraryScreen(
+                            items = items, speeds = speeds,
+                            onPlay = { playing = it; tab = Tab.PLAYER },
+                            onPause = { app.engine.pause(it) },
+                            onResume = { app.engine.resume(it) },
+                            onCancel = { app.engine.cancel(it) },
+                            onDelete = { app.engine.delete(it) },
+                            onRename = { id, name -> app.engine.rename(id, name) },
+                            onShare = { shareItem(it) },
+                            onPasteLink = { tab = Tab.GRAB },
+                        )
+                        Tab.PLAYER -> PlayerScreen(
+                            item = playing?.let { p -> items.firstOrNull { it.id == p.id } ?: p },
+                            queue = doneItems,
+                            onBack = { tab = Tab.LIBRARY },
+                            onShare = { shareItem(it) },
+                            onNext = { playing = it },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SplashScreen() {
+    val c = LocalLinkoraColors.current
+    Box(
+        Modifier.fillMaxSize().background(c.canvas),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            LogoMark(92)
+            Spacer(Modifier.height(22.dp))
+            Text("Linkora", color = c.ink, fontSize = 38.sp, fontWeight = FontWeight.ExtraBold)
+            Spacer(Modifier.height(8.dp))
+            Text("Save video & audio from any link", color = c.secondaryInk, fontSize = 15.sp)
+            Spacer(Modifier.height(14.dp))
+            Text("YouTube   Instagram   Facebook   X   Reddit",
+                color = c.mutedInk, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(64.dp))
+            LinearProgressIndicator(
+                modifier = Modifier.width(150.dp).height(4.dp)
+                    .clip(RoundedCornerShape(2.dp)),
+                color = c.accent, trackColor = c.raised,
+            )
+            Spacer(Modifier.height(16.dp))
+            Text("v1.0 · Studio Edition", color = c.mutedInk, fontSize = 12.sp)
+        }
+    }
+}

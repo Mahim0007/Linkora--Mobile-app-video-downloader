@@ -1,0 +1,80 @@
+package app.linkora.data
+
+enum class Platform(val label: String) {
+    YOUTUBE("YouTube"), INSTAGRAM("Instagram"), FACEBOOK("Facebook"),
+    X("X"), REDDIT("Reddit"), UNKNOWN("Link");
+
+    companion object {
+        fun fromUrl(url: String): Platform {
+            val u = url.lowercase()
+            return when {
+                "youtube.com" in u || "youtu.be" in u -> YOUTUBE
+                "instagram.com" in u -> INSTAGRAM
+                "facebook.com" in u || "fb.watch" in u -> FACEBOOK
+                "twitter.com" in u || "x.com" in u -> X
+                "reddit.com" in u || "redd.it" in u -> REDDIT
+                else -> UNKNOWN
+            }
+        }
+        val supported = listOf(YOUTUBE, INSTAGRAM, FACEBOOK, X, REDDIT)
+    }
+}
+
+enum class MediaKind { VIDEO, AUDIO }
+
+data class FormatOption(
+    val formatId: String,
+    val kind: MediaKind,
+    val label: String,          // "Full HD" / "MP3 · 320 kbps"
+    val detail: String,         // "1080p · 60fps · Recommended"
+    val sizeBytes: Long,
+    val ext: String,            // mp4 / mp3 / m4a
+    val recommended: Boolean = false,
+)
+
+data class ResolvedMedia(
+    val url: String,
+    val platform: Platform,
+    val title: String,
+    val author: String,
+    val durationSec: Long,
+    val thumbnailUrl: String?,
+    val formats: List<FormatOption>,
+)
+
+enum class DownloadState { QUEUED, DOWNLOADING, PAUSED, DONE, FAILED, CANCELLED }
+
+data class DownloadItem(
+    val id: Long,
+    val url: String,
+    val title: String,
+    val author: String,
+    val platform: Platform,
+    val kind: MediaKind,
+    val formatLabel: String,
+    val ext: String,
+    val thumbnailUrl: String?,
+    val totalBytes: Long,
+    val downloadedBytes: Long,
+    val state: DownloadState,
+    val filePath: String?,
+    val createdAt: Long,
+    val error: String? = null,
+) {
+    val progress: Float
+        get() = if (totalBytes > 0) (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
+}
+
+fun formatBytes(bytes: Long): String {
+    if (bytes <= 0) return "—"
+    val mb = bytes / 1_000_000.0
+    return if (mb >= 1000) "%.2f GB".format(mb / 1000)
+    else if (mb >= 10) "%.0f MB".format(mb)
+    else "%.1f MB".format(mb)
+}
+
+fun formatDuration(sec: Long): String {
+    if (sec <= 0) return ""
+    val h = sec / 3600; val m = (sec % 3600) / 60; val s = sec % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
