@@ -21,8 +21,9 @@ from app.main import create_app  # noqa: E402
 
 
 def make_client(tmp_path, **overrides):
+    env = overrides.pop("env", "test")
     settings = Settings(
-        env="test",
+        env=env,
         secret_key="test-secret-key-at-least-32-characters-long",
         sqlite_path=str(tmp_path / "test.db"),
         download_dir=str(tmp_path / "downloads"),
@@ -30,7 +31,7 @@ def make_client(tmp_path, **overrides):
     )
     app = create_app(settings)
 
-    async def fake_resolver(url, platform, timeout):
+    async def fake_resolver(url, platform, timeout, playlist_limit=50):
         return {
             "platform": platform,
             "title": "Test Video",

@@ -1,5 +1,6 @@
 package app.linkora.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -153,6 +154,8 @@ fun LibraryScreen(
         selecting = false
         selectedIds = emptySet()
     }
+
+    BackHandler(enabled = selecting) { exitSelecting() }
 
     LazyColumn(
         Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 18.dp),
@@ -389,9 +392,18 @@ fun LibraryScreen(
         if (failed.isNotEmpty()) {
             item { SectionTitle("Failed") }
             items(failed, key = { it.id }) { item ->
-                DownloadRow(item, onClick = { onResume(item.id) }) {
-                    Icon(Icons.Filled.Refresh, "Retry", tint = c.accent,
-                        modifier = Modifier.size(22.dp).clickable { onResume(item.id) })
+                Column {
+                    DownloadRow(item, onClick = { onResume(item.id) }) {
+                        Icon(Icons.Filled.Refresh, "Retry", tint = c.accent,
+                            modifier = Modifier.size(22.dp).clickable { onResume(item.id) })
+                    }
+                    if (!item.error.isNullOrBlank()) {
+                        Text(
+                            item.error, color = c.accent, fontSize = 12.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 14.dp, top = 4.dp, end = 14.dp),
+                        )
+                    }
                 }
             }
         }
@@ -521,10 +533,12 @@ private fun ActiveDownloadCard(
                     "${item.platform.label} · ${item.formatLabel} · " +
                         when (item.state) {
                             DownloadState.DOWNLOADING -> "Saving"
-                            DownloadState.PAUSED -> "Paused"
+                            DownloadState.PAUSED ->
+                                if (!item.error.isNullOrBlank()) item.error else "Paused"
                             else -> "Waiting in queue"
                         },
                     color = c.accent, fontSize = 12.5.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             Box(

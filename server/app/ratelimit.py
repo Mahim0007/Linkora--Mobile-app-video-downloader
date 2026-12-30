@@ -23,6 +23,10 @@ class TokenBucketLimiter:
         refill_rate = capacity / window_seconds
         now = time.monotonic()
         with self._lock:
+            if len(self._buckets) > 10_000:
+                self._buckets = {
+                    k: v for k, v in self._buckets.items() if now - v[1] < 3600
+                }
             tokens, updated = self._buckets.get(key, (float(capacity), now))
             tokens = min(float(capacity), tokens + (now - updated) * refill_rate)
             if tokens >= 1.0:
@@ -68,6 +72,15 @@ class LoginGuard:
     async def register_failure(self, key: str) -> None:
         now = time.monotonic()
         with self._lock:
+            if len(self._failures) > 10_000:
+                self._failures = {
+                    k: [t for t in ts if now - t < self.WINDOW]
+                    for k, ts in self._failures.items()
+                }
+                self._failures = {k: ts for k, ts in self._failures.items() if ts}
+                self._locked_until = {
+                    k: until for k, until in self._locked_until.items() if until > now
+                }
             failures = self._recent(key, now) + [now]
             self._failures[key] = failures
             count = len(failures)

@@ -10,7 +10,7 @@ import android.database.sqlite.SQLiteOpenHelper
  * Works offline and in guest mode; nothing here needs an account.
  * All queries are parameterized (no string-built SQL).
  */
-class Db(context: Context) : SQLiteOpenHelper(context, "linkora.db", null, 3) {
+class Db(context: Context) : SQLiteOpenHelper(context, "linkora.db", null, 4) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -23,7 +23,8 @@ class Db(context: Context) : SQLiteOpenHelper(context, "linkora.db", null, 3) {
               downloaded INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL,
               file_path TEXT, created_at INTEGER NOT NULL, error TEXT,
               favorite INTEGER NOT NULL DEFAULT 0,
-              format_id TEXT NOT NULL DEFAULT ''
+              format_id TEXT NOT NULL DEFAULT '',
+              save_to_gallery INTEGER NOT NULL DEFAULT 1
             )
             """.trimIndent()
         )
@@ -44,6 +45,12 @@ class Db(context: Context) : SQLiteOpenHelper(context, "linkora.db", null, 3) {
                 "ALTER TABLE downloads ADD COLUMN format_id TEXT NOT NULL DEFAULT ''"
             )
         }
+        if (old < 4) {
+            // v4: whether to export a copy to public Downloads / Gallery.
+            db.execSQL(
+                "ALTER TABLE downloads ADD COLUMN save_to_gallery INTEGER NOT NULL DEFAULT 1"
+            )
+        }
     }
 
     fun insert(item: DownloadItem): Long {
@@ -56,8 +63,19 @@ class Db(context: Context) : SQLiteOpenHelper(context, "linkora.db", null, 3) {
             put("file_path", item.filePath); put("created_at", item.createdAt)
             put("favorite", if (item.favorite) 1 else 0)
             put("format_id", item.formatId)
+            put("save_to_gallery", if (item.saveToGallery) 1 else 0)
         }
         return writableDatabase.insert("downloads", null, v)
+    }
+
+    fun updateFormat(id: Long, formatId: String, formatLabel: String, ext: String, total: Long) {
+        val v = ContentValues().apply {
+            put("format_id", formatId)
+            put("format_label", formatLabel)
+            put("ext", ext)
+            if (total > 0) put("total", total)
+        }
+        writableDatabase.update("downloads", v, "id=?", arrayOf(id.toString()))
     }
 
     fun updateProgress(id: Long, downloaded: Long, total: Long, state: DownloadState, error: String? = null) {
@@ -150,6 +168,8 @@ class Db(context: Context) : SQLiteOpenHelper(context, "linkora.db", null, 3) {
                         .takeIf { it >= 0 }?.let { c.getInt(it) == 1 } ?: false,
                     formatId = c.getColumnIndex("format_id")
                         .takeIf { it >= 0 }?.let { c.getString(it) } ?: "",
+                    saveToGallery = c.getColumnIndex("save_to_gallery")
+                        .takeIf { it >= 0 }?.let { c.getInt(it) == 1 } ?: true,
                 )
             }
         }

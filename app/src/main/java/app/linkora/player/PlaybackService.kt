@@ -140,4 +140,22 @@ object AudioController {
             if (it.isPlaying) it.pause()
         }
     }
+
+    /** Stop background playback if the user deletes the active audio file. */
+    fun stopIfPlayingId(id: Long) {
+        cached?.takeIf { it.isConnected }?.let { ctrl ->
+            if (ctrl.currentMediaItem?.mediaId == id.toString()) {
+                ctrl.stop()
+                ctrl.clearMediaItems()
+            }
+        }
+    }
+
+    /** Stop background playback when all downloads are deleted. */
+    fun stopAll() {
+        cached?.takeIf { it.isConnected }?.let { ctrl ->
+            ctrl.stop()
+            ctrl.clearMediaItems()
+        }
+    }
 }

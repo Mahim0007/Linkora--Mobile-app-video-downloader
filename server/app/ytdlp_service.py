@@ -78,13 +78,16 @@ async def _reap(process: asyncio.subprocess.Process) -> None:
 
 
 def _kill_group(process: asyncio.subprocess.Process) -> None:
-    try:
-        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
+    if hasattr(os, "killpg"):
         try:
-            process.kill()
-        except ProcessLookupError:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+            return
+        except (ProcessLookupError, PermissionError):
             pass
+    try:
+        process.kill()
+    except ProcessLookupError:
+        pass
 
 
 def is_playlist_url(url: str) -> bool:

@@ -67,6 +67,7 @@ import app.linkora.data.MediaKind
 import app.linkora.data.Platform
 import app.linkora.data.ResolvedMedia
 import app.linkora.data.formatBytes
+import app.linkora.data.pickPreferredFormat
 import app.linkora.data.youtubeThumbnailUrl
 import app.linkora.data.formatDuration
 import app.linkora.net.PlaylistInfo
@@ -92,7 +93,9 @@ fun HomeScreen(
     onPaste: () -> Unit,
     onClear: () -> Unit,
     onResolve: (String) -> Unit,
-    onDownload: (ResolvedMedia, FormatOption) -> Unit,
+    onDownload: (ResolvedMedia, FormatOption, Boolean) -> Unit,
+    defaultQuality: String = "1080p MP4",
+    defaultAudio: String = "MP3 320k",
     recent: List<DownloadItem>,
     onOpenLibrary: () -> Unit,
     onOpenProfile: () -> Unit,
@@ -255,8 +258,10 @@ fun HomeScreen(
             is HomeState.Ready -> item {
                 MediaCard(
                     media = s.media, fromClipboard = s.fromClipboard,
+                    defaultQuality = defaultQuality,
+                    defaultAudio = defaultAudio,
                     onClose = onClear,
-                    onQuickDownload = { format -> onDownload(s.media, format) },
+                    onQuickDownload = { format -> onDownload(s.media, format, true) },
                     onMoreFormats = { sheetFor = s.media },
                 )
             }
@@ -374,8 +379,13 @@ fun HomeScreen(
     sheetFor?.let { media ->
         FormatSheet(
             media = media,
+            defaultQuality = defaultQuality,
+            defaultAudio = defaultAudio,
             onDismiss = { sheetFor = null },
-            onDownload = { format -> sheetFor = null; onDownload(media, format) },
+            onDownload = { format, saveToGallery ->
+                sheetFor = null
+                onDownload(media, format, saveToGallery)
+            },
         )
     }
     playlistSheet?.let { playlist ->
@@ -405,14 +415,17 @@ private fun IconCircle(icon: androidx.compose.ui.graphics.vector.ImageVector, on
 private fun MediaCard(
     media: ResolvedMedia,
     fromClipboard: Boolean,
+    defaultQuality: String,
+    defaultAudio: String,
     onClose: () -> Unit,
     onQuickDownload: (FormatOption) -> Unit,
     onMoreFormats: () -> Unit,
 ) {
     val c = LocalLinkoraColors.current
     var kind by remember(media.url) { mutableStateOf(MediaKind.VIDEO) }
-    val best = media.formats.firstOrNull { it.kind == kind && it.recommended }
-        ?: media.formats.firstOrNull { it.kind == kind }
+    val bestVideo = pickPreferredFormat(media.formats, MediaKind.VIDEO, defaultQuality, defaultAudio)
+    val bestAudio = pickPreferredFormat(media.formats, MediaKind.AUDIO, defaultQuality, defaultAudio)
+    val best = if (kind == MediaKind.VIDEO) bestVideo else bestAudio
 
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(c.surface)
@@ -466,7 +479,10 @@ private fun MediaCard(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.raised)
                 .padding(5.dp),
         ) {
-            listOf(MediaKind.VIDEO to "Video 1080p", MediaKind.AUDIO to "Audio MP3")
+            listOf(
+                MediaKind.VIDEO to (bestVideo?.let { "Video · ${it.label}" } ?: "Video"),
+                MediaKind.AUDIO to (bestAudio?.let { "Audio · ${it.ext.uppercase()}" } ?: "Audio MP3"),
+            )
                 .forEach { (k, label) ->
                     val selected = kind == k
                     Box(
@@ -476,7 +492,8 @@ private fun MediaCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(label, fontSize = 14.5.sp, fontWeight = FontWeight.Bold,
-                            color = if (selected) c.ink else c.secondaryInk)
+                            color = if (selected) c.ink else c.secondaryInk,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
         }
@@ -484,7 +501,8 @@ private fun MediaCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
                 PrimaryButton(
-                    text = if (kind == MediaKind.VIDEO) "Download video" else "Download audio MP3",
+                    text = if (kind == MediaKind.VIDEO) "Download video"
+                           else "Download ${bestAudio?.ext?.uppercase() ?: "audio"}",
                     enabled = best != null,
                 ) { best?.let(onQuickDownload) }
             }
@@ -502,14 +520,18 @@ private fun MediaCard(
 @Composable
 fun FormatSheet(
     media: ResolvedMedia,
+    defaultQuality: String = "1080p MP4",
+    defaultAudio: String = "MP3 320k",
     onDismiss: () -> Unit,
-    onDownload: (FormatOption) -> Unit,
+    onDownload: (FormatOption, Boolean) -> Unit,
 ) {
     val c = LocalLinkoraColors.current
     var kind by remember { mutableStateOf(MediaKind.VIDEO) }
     var selected by remember {
-        mutableStateOf(media.formats.firstOrNull { it.recommended && it.kind == MediaKind.VIDEO }
-            ?: media.formats.firstOrNull())
+        mutableStateOf(
+            pickPreferredFormat(media.formats, MediaKind.VIDEO, defaultQuality, defaultAudio)
+                ?: media.formats.firstOrNull()
+        )
     }
     var saveToGallery by remember { mutableStateOf(true) }
 
@@ -546,8 +568,9 @@ fun FormatSheet(
                                 .background(if (sel) c.surface else Color.Transparent)
                                 .clickable {
                                     kind = k
-                                    selected = media.formats.firstOrNull { it.kind == k && it.recommended }
-                                        ?: media.formats.firstOrNull { it.kind == k }
+                                    selected = pickPreferredFormat(
+                                        media.formats, k, defaultQuality, defaultAudio
+                                    )
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -606,7 +629,7 @@ fun FormatSheet(
                     "Download ${it.label} · ${formatBytes(it.sizeBytes)}"
                 } ?: "Download",
                 enabled = selected != null,
-            ) { selected?.let(onDownload) }
+            ) { selected?.let { onDownload(it, saveToGallery) } }
         }
     }
 }

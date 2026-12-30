@@ -65,6 +65,8 @@ data class DownloadItem(
      *  again at transfer time and take the recommended format of [kind]"
      *  (playlist items are queued this way, without resolving each first). */
     val formatId: String = "",
+    /** Also publish a copy to Android's public Downloads / Gallery via MediaStore. */
+    val saveToGallery: Boolean = true,
 ) {
     val progress: Float
         get() = if (totalBytes > 0) (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
@@ -91,6 +93,51 @@ fun formatBytes(bytes: Long): String {
     return if (mb >= 1000) "%.2f GB".format(mb / 1000)
     else if (mb >= 10) "%.0f MB".format(mb)
     else "%.1f MB".format(mb)
+}
+
+/**
+ * Pick the format matching the user's preferred quality/audio setting,
+ * falling back to the server's recommended choice, then the first format.
+ */
+fun pickPreferredFormat(
+    formats: List<FormatOption>,
+    kind: MediaKind,
+    defaultQuality: String,
+    defaultAudio: String,
+): FormatOption? {
+    val pool = formats.filter { it.kind == kind }
+    if (pool.isEmpty()) return null
+    val match = when (kind) {
+        MediaKind.VIDEO -> {
+            val token = when {
+                "4k" in defaultQuality.lowercase() -> "2160"
+                "1080" in defaultQuality -> "1080"
+                "720" in defaultQuality -> "720"
+                "360" in defaultQuality -> "360"
+                else -> ""
+            }
+            if (token.isNotEmpty()) {
+                pool.firstOrNull {
+                    token in it.detail || token in it.label ||
+                        (token == "2160" && "4k" in it.label.lowercase())
+                }
+            } else null
+        }
+        MediaKind.AUDIO -> {
+            val pref = defaultAudio.lowercase()
+            when {
+                "m4a" in pref -> pool.firstOrNull { it.ext.equals("m4a", true) }
+                "128" in pref -> pool.firstOrNull {
+                    it.ext.equals("mp3", true) && ("128" in it.label || "128" in it.detail)
+                }
+                "320" in pref -> pool.firstOrNull {
+                    it.ext.equals("mp3", true) && ("320" in it.label || "320" in it.detail)
+                }
+                else -> null
+            }
+        }
+    }
+    return match ?: pool.firstOrNull { it.recommended } ?: pool.first()
 }
 
 fun formatDuration(sec: Long): String {

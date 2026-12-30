@@ -55,6 +55,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -87,6 +90,9 @@ fun PlayerScreen(
     onBack: () -> Unit,
     onShare: (DownloadItem) -> Unit,
     onOpenWith: (DownloadItem) -> Unit = {},
+    onRename: (Long, String) -> Unit = { _, _ -> },
+    onDelete: (DownloadItem, Boolean) -> Unit = { _, _ -> },
+    onToggleFavorite: (DownloadItem) -> Unit = {},
     onNext: (DownloadItem) -> Unit,
 ) {
     val c = LocalLinkoraColors.current
@@ -108,9 +114,15 @@ fun PlayerScreen(
     }
 
     if (item.kind == MediaKind.AUDIO) {
-        AudioPlayerHost(item, queue, onBack, onShare, onOpenWith, onNext)
+        AudioPlayerHost(
+            item, queue, onBack, onShare, onOpenWith,
+            onRename, onDelete, onToggleFavorite, onNext,
+        )
     } else {
-        VideoPlayerHost(item, queue, onBack, onShare, onOpenWith, onNext)
+        VideoPlayerHost(
+            item, queue, onBack, onShare, onOpenWith,
+            onRename, onDelete, onToggleFavorite, onNext,
+        )
     }
 }
 
@@ -121,6 +133,9 @@ private fun AudioPlayerHost(
     onBack: () -> Unit,
     onShare: (DownloadItem) -> Unit,
     onOpenWith: (DownloadItem) -> Unit = {},
+    onRename: (Long, String) -> Unit = { _, _ -> },
+    onDelete: (DownloadItem, Boolean) -> Unit = { _, _ -> },
+    onToggleFavorite: (DownloadItem) -> Unit = {},
     onNext: (DownloadItem) -> Unit,
 ) {
     val context = LocalContext.current
@@ -134,7 +149,10 @@ private fun AudioPlayerHost(
     LaunchedEffect(controller, item.id) {
         controller?.let { syncAudioQueue(it, item, queue) }
     }
-    PlayerContent(item, queue, controller, onBack, onShare, onOpenWith, onNext)
+    PlayerContent(
+        item, queue, controller, onBack, onShare, onOpenWith,
+        onRename, onDelete, onToggleFavorite, onNext,
+    )
 }
 
 /** Point the service queue at [item] within the downloaded-audio list,
@@ -194,6 +212,9 @@ private fun VideoPlayerHost(
     onBack: () -> Unit,
     onShare: (DownloadItem) -> Unit,
     onOpenWith: (DownloadItem) -> Unit = {},
+    onRename: (Long, String) -> Unit = { _, _ -> },
+    onDelete: (DownloadItem, Boolean) -> Unit = { _, _ -> },
+    onToggleFavorite: (DownloadItem) -> Unit = {},
     onNext: (DownloadItem) -> Unit,
 ) {
     val context = LocalContext.current
@@ -205,11 +226,23 @@ private fun VideoPlayerHost(
         }
     }
     DisposableEffect(item.id) {
-        // Don't let background audio talk over the video.
+        // Don't let background audio talk over the video, and pause video
+        // when the user switches away from the app.
         AudioController.pauseIfPlaying()
-        onDispose { player.release() }
+        val lifecycle = (context as? LifecycleOwner)?.lifecycle
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) player.pause()
+        }
+        lifecycle?.addObserver(observer)
+        onDispose {
+            lifecycle?.removeObserver(observer)
+            player.release()
+        }
     }
-    PlayerContent(item, queue, player, onBack, onShare, onOpenWith, onNext)
+    PlayerContent(
+        item, queue, player, onBack, onShare, onOpenWith,
+        onRename, onDelete, onToggleFavorite, onNext,
+    )
 }
 
 @Composable
@@ -220,6 +253,9 @@ private fun PlayerContent(
     onBack: () -> Unit,
     onShare: (DownloadItem) -> Unit,
     onOpenWith: (DownloadItem) -> Unit = {},
+    onRename: (Long, String) -> Unit = { _, _ -> },
+    onDelete: (DownloadItem, Boolean) -> Unit = { _, _ -> },
+    onToggleFavorite: (DownloadItem) -> Unit = {},
     onNext: (DownloadItem) -> Unit,
 ) {
     val c = LocalLinkoraColors.current
@@ -228,6 +264,7 @@ private fun PlayerContent(
     var duration by remember(item.id) { mutableLongStateOf(0L) }
     var speed by remember { mutableFloatStateOf(1f) }
     var repeat by remember { mutableStateOf(false) }
+    var showOptions by remember { mutableStateOf(false) }
     val repeatNow by rememberUpdatedState(repeat)
     val itemNow by rememberUpdatedState(item)
     val queueNow by rememberUpdatedState(queue)
@@ -306,7 +343,8 @@ private fun PlayerContent(
                     color = c.secondaryInk, fontSize = 12.sp,
                 )
             }
-            Icon(Icons.Filled.MoreVert, "More", tint = c.ink, modifier = Modifier.size(26.dp))
+            Icon(Icons.Filled.MoreVert, "More", tint = c.ink,
+                modifier = Modifier.size(26.dp).clickable { showOptions = true })
         }
         Spacer(Modifier.height(20.dp))
 
@@ -321,6 +359,9 @@ private fun PlayerContent(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
                     }
+                },
+                update = { view ->
+                    if (view.player !== player) view.player = player
                 },
                 modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(20.dp)).background(Color.Black),
@@ -381,7 +422,7 @@ private fun PlayerContent(
             Spacer(Modifier.height(6.dp))
         }
         Slider(
-            value = if (duration > 0) position.toFloat() / duration else 0f,
+            value = (if (duration > 0) position.toFloat() / duration else 0f).coerceIn(0f, 1f),
             onValueChange = { frac ->
                 if (duration > 0) {
                     player?.seekTo((frac * duration).toLong())
@@ -394,9 +435,11 @@ private fun PlayerContent(
             ),
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(formatDuration(position / 1000), color = c.secondaryInk, fontSize = 12.5.sp)
+            Text(formatDuration(position / 1000).ifEmpty { "0:00" },
+                color = c.secondaryInk, fontSize = 12.5.sp)
             Text(formatBytes(item.totalBytes), color = c.mutedInk, fontSize = 12.sp)
-            Text(formatDuration(duration / 1000), color = c.secondaryInk, fontSize = 12.5.sp)
+            Text(formatDuration(duration / 1000).ifEmpty { "0:00" },
+                color = c.secondaryInk, fontSize = 12.5.sp)
         }
         Spacer(Modifier.height(14.dp))
         Row(
@@ -424,7 +467,16 @@ private fun PlayerContent(
                 })
             Box(
                 Modifier.size(76.dp).clip(CircleShape).background(c.ink)
-                    .clickable { if (playing) player?.pause() else player?.play() },
+                    .clickable {
+                        if (playing) {
+                            player?.pause()
+                        } else {
+                            if (player?.playbackState == Player.STATE_ENDED) {
+                                player.seekTo(0)
+                            }
+                            player?.play()
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -480,6 +532,27 @@ private fun PlayerContent(
             }
         }
         Spacer(Modifier.height(16.dp))
+    }
+
+    if (showOptions) {
+        FileOptionsSheet(
+            item = item,
+            onDismiss = { showOptions = false },
+            onPlay = { showOptions = false },
+            onShare = { showOptions = false; onShare(item) },
+            onOpenWith = { showOptions = false; onOpenWith(item) },
+            onRename = { name -> onRename(item.id, name) },
+            onDelete = { deleteFile ->
+                showOptions = false
+                player?.pause()
+                onDelete(item, deleteFile)
+                onBack()
+            },
+            onToggleFavorite = {
+                showOptions = false
+                onToggleFavorite(item)
+            },
+        )
     }
 }
 
