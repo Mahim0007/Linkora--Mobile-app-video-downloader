@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Linkora — Master Plan & Architecture</title>
+<style>
+:root{--bg:#101012;--surface:#17171A;--raised:#212126;--ink:#F4F4F5;--sub:#A1A1AA;--mut:#82828D;--red:#F04438;--pink:#E1306C;--green:#3ECF8E;--border:#2A2A30}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.65}
+.wrap{max-width:920px;margin:auto;padding:40px 20px 80px}
+.hero{text-align:center;padding:36px 10px 8px}
+.logo{width:104px;height:104px;border-radius:26px}
+h1{font-size:clamp(36px,6vw,56px);margin:14px 0 4px;letter-spacing:-1px}
+.tag{color:var(--sub);font-size:18px}
+.pills{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin:18px 0}
+.pill{border:1px solid var(--border);background:var(--surface);border-radius:999px;padding:5px 14px;font-size:13px;font-weight:700}
+.pill b{color:var(--red)}
+h2{font-size:26px;margin:44px 0 12px;letter-spacing:-.5px}
+h2 .n{color:var(--red);font-family:ui-monospace,monospace;font-size:18px;margin-right:8px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:20px;padding:20px 22px;margin:14px 0}
+ul{padding-left:22px;margin:8px 0}li{margin:6px 0}
+b.k{color:#fff}.mut{color:var(--sub)}code{font-family:ui-monospace,monospace;background:var(--raised);padding:1px 7px;border-radius:6px;font-size:.92em}
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;margin:16px 0;font-weight:800;font-size:14px}
+.node{background:var(--raised);border:1px solid var(--border);border-radius:14px;padding:10px 14px;text-align:center}
+.node small{display:block;color:var(--mut);font-weight:600}
+.arrow{color:var(--red);font-size:18px}
+table{width:100%;border-collapse:collapse;margin:10px 0;font-size:15px}
+th,td{border-bottom:1px solid var(--border);padding:10px 8px;text-align:left;vertical-align:top}
+th{color:var(--sub);font-size:13px;text-transform:uppercase;letter-spacing:.5px}
+.ok{color:var(--green);font-weight:800}.warn{color:#FDBA74;font-weight:800}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.stat{background:var(--surface);border:1px solid var(--border);border-radius:20px;padding:18px;text-align:center}
+.stat b{font-size:30px;display:block;letter-spacing:-1px}.stat span{color:var(--sub);font-size:13px}
+footer{color:var(--mut);text-align:center;margin-top:56px;font-size:13px}
+a{color:#FDA4AF}
+</style></head><body><div class="wrap">
+<div class="hero">
+<img class="logo" src="linkora-logo/linkora-icon-512.png" alt="Linkora logo">
+<h1>Linkora</h1>
+<div class="tag">Save video &amp; audio from any link</div>
+<div class="pills"><span class="pill">YouTube</span><span class="pill">Facebook</span><span class="pill">Instagram</span><span class="pill">X</span><span class="pill">Reddit</span></div>
+<p class="mut">Master Plan &amp; Architecture — এতক্ষণ চ্যাটে যা যা ঠিক হয়েছে, সব এক পেজে।<br>সর্বশেষ হালনাগাদ: ৩০ ডিসেম্বর ২০২৬ · কাজ এখনো শুরু হয়নি, এটা পরিকল্পনার দলিল।</p>
+</div>
+
+<h2><span class="n">01</span>অ্যাপটা কী</h2>
+<div class="card"><p>Linkora হলো হালকা ভিডিও/অডিও ডাউনলোডার অ্যাপ। User যেকোনো সাপোর্টেড লিংক কপি করে অ্যাপ খুললেই সঙ্গে সঙ্গে popup-এ ভিডিওর thumbnail, title, সব resolution আর MP3 অপশন দেখবে — এক ট্যাপে download। Login ছাড়াই (guest) চলবে, চাইলে account-ও খোলা যাবে। সব download-এর history ফোনেই save থাকবে।</p></div>
+<div class="grid">
+<div class="stat"><b>৫টি</b><span>প্ল্যাটফর্ম: YT, FB, IG, X, Reddit</span></div>
+<div class="stat"><b>২ GB</b><span>RAM ফোনেও মূল কাজ smooth (minimum)</span></div>
+<div class="stat"><b>৪ GB</b><span>RAM-এ পুরো feature, পুরো smooth (recommended)</span></div>
+<div class="stat"><b>২০–৩০ MB</b><span>app size হলেও চলবে</span></div>
+<div class="stat"><b>১ লাখ</b><span>একসাথে user এলেও crash নয় (design target)</span></div>
+<div class="stat"><b>ফ্রি</b><span>hosting, ২৪/৭ online</span></div>
+</div>
+
+<h2><span class="n">02</span>Feature তালিকা</h2>
+<div class="card"><ul>
+<li><b class="k">Clipboard auto-detect:</b> লিংক কপি করে অ্যাপ খুললেই popup — thumbnail, title, duration, resolution + size, MP3 অপশন। একই লিংকের popup বারবার নয়, settings থেকে বন্ধ করা যাবে। অন্য অ্যাপ থেকে Share করেও লিংক পাঠানো যাবে।</li>
+<li><b class="k">Video + Audio:</b> 4K/1080p/720p/360p video, MP3 320/128 kbps ও M4A audio আলাদা করে।</li>
+<li><b class="k">Guest + Login দুটোই:</b> login ছাড়া download, account থাকলে history sync ও বেশি concurrent download। অ্যাপের নিজের কোনো age restriction নেই।</li>
+<li><b class="k">History ফোনেই:</b> সব গান/ভিডিও/অডিও Downloads ফোল্ডারে save, history-তে thumbnail, title, platform, quality, size, তারিখ। Offline-এও দেখা ও play করা যাবে, login না করলেও হারাবে না। Play/Share/Rename/Delete অপশন।</li>
+<li><b class="k">Downloading:</b> বড় progress, speed, বাকি সময়, Pause/Resume/Cancel, একসাথে কয়েকটার queue।</li>
+<li><b class="k">Player:</b> অ্যাপের ভেতরেই video player ও studio audio player (waveformসহ)।</li>
+<li><b class="k">Settings:</b> clipboard auto-detect on/off, default quality, download folder, dark/light/system theme, notification, Wi-Fi only download।</li>
+<li><b class="k">সব অবস্থার UI:</b> loading skeleton, empty history, search-এ কিছু না পাওয়া, ভুল লিংক, private video, internet নেই, server busy — সব error state।</li>
+</ul></div>
+
+<h2><span class="n">03</span>Design (Figma-তে তৈরি ✅)</h2>
+<div class="card">
+<p>Kaiser-এর নিজের Figma prototype: <a href="https://www.figma.com/design/5wBSDdYwkh45DMZJsTZWv6/yt-downloa-dapp-design">yt-downloa-dapp-design</a> — dark graphite + লাল design system, Instrument Sans + JetBrains Mono, dark ও light দুই theme-ই complete।</p>
+<ul>
+<li><b class="k">D01–D05 / L01–L05:</b> Home, Format &amp; Quality sheet, Instagram Extractor, Library &amp; Downloads, Studio Audio Player</li>
+<li><b class="k">S01–S05:</b> Splash, Sign In/Up, Profile (signed in), Profile (guest), Settings</li>
+<li><b class="k">P01–P05:</b> Facebook, X, Reddit Extractor, Downloading + Queue, Video Player</li>
+<li><b class="k">E01–E06:</b> File options, Delete confirm, Loading skeleton, Empty library, Search no results, Error states</li>
+<li><b class="k">Logo:</b> গোলাপি-লাল gradient rounded square, সাদা chain-link + download arrow, "Linkora" wordmark (Kaiser-এর দেওয়া final logo, সব icon size তৈরি)</li>
+<li class="mut">বাকি (optional): onboarding, permission screen, storage manager, About/Privacy, update popup, নতুন S/P/E স্ক্রিনের light version, splash/home-এ আসল logo বসানো</li>
+</ul></div>
+
+<h2><span class="n">04</span>System Architecture</h2>
+<div class="flow">
+<div class="node">📱 App<small>Android + iOS</small></div><span class="arrow">→</span>
+<div class="node">Cloudflare<small>WAF · DDoS · HTTPS</small></div><span class="arrow">→</span>
+<div class="node">API Server<small>stateless, scale হয়</small></div><span class="arrow">→</span>
+<div class="node">Redis<small>queue · cache</small></div><span class="arrow">→</span>
+<div class="node">Workers<small>yt-dlp + FFmpeg</small></div><span class="arrow">→</span>
+<div class="node">Storage + CDN<small>signed link</small></div><span class="arrow">→</span>
+<div class="node">📱 ফোনে save<small>Downloads ফোল্ডার</small></div>
+</div>
+<div class="card"><ul>
+<li>ভারী কাজ (format বের করা, video merge, MP3 convert) <b class="k">সার্ভারে</b> হয় — তাই 2 GB RAM ফোনও হালকা থাকে।</li>
+<li>Download job-এর অবস্থা: <code>queued → processing → ready → downloading → done/failed</code></li>
+<li>একই ভিডিও+format আবার চাইলে <b class="k">cache/dedupe</b> — সার্ভারের কাজ ও bandwidth বাঁচে।</li>
+<li>সম্ভব হলে সরাসরি source/CDN থেকে ফাইল যাবে, অযথা সার্ভার ঘুরবে না। তৈরি ফাইল মেয়াদ শেষে auto-delete।</li>
+<li>Guest user-এর জন্য anonymous device ID, শুধু rate limit-এর জন্য।</li>
+</ul></div>
+
+<h2><span class="n">05</span>১ লাখ concurrent user — crash নয়</h2>
+<div class="card"><ul>
+<li>Design target: <b class="k">১,০০,০০০ user একসাথে ঢুকলেও/download করলেও system crash করবে না</b> (শুরুতে আসল user ১০–১২ জন)।</li>
+<li>কৌশল: queue + admission control + cache/dedupe + autoscaling worker + CDN। চরম চাপে download সিরিয়ালে বা ধীরে হবে, কিন্তু system ভাঙবে না।</li>
+<li>হিসাব: ১ লাখ download × গড় 50 MB ≈ 5 TB data। ২ মিনিটে শেষ করতে ~333 Gbps, ১ ঘণ্টায় ছড়ালে ~11 Gbps bandwidth লাগে — তাই queue ছাড়া উপায় নেই, এটা পদার্থবিদ্যার সীমা।</li>
+<li>Stateless API, multi-AZ, health check, monitoring/alert, ধাপে ধাপে load test করে ১ লাখ simulated user পর্যন্ত যাচাই।</li>
+</ul></div>
+
+<h2><span class="n">06</span>Security (সর্বোচ্চ স্তর)</h2>
+<div class="card"><ul>
+<li><b class="k">SQL injection প্রতিরোধ:</b> parameterized query/prepared statement, ORM, least-privilege database account।</li>
+<li><b class="k">Password-guessing প্রতিরোধ:</b> Argon2id hash, login rate limit, progressive delay, সন্দেহজনক চেষ্টায় CAPTCHA, দুর্বল/breached password বাতিল, optional 2FA।</li>
+<li><b class="k">Token:</b> short-lived access token, rotating refresh token ও reuse detection।</li>
+<li><b class="k">SSRF প্রতিরোধ:</b> শুধু ৫ প্ল্যাটফর্মের domain allowlist, redirect আবার যাচাই, private IP block।</li>
+<li><b class="k">Worker sandbox:</b> CPU/RAM/time limit, আলাদা পরিবেশে yt-dlp/FFmpeg।</li>
+<li>HTTPS/TLS, অ্যাপের ভেতরে কোনো secret নয়, signed short-lived download link, WAF/bot/DDoS protection, code obfuscation, certificate pinning (backup pinসহ), dependency scan, audit log, encryption at rest, backup ও restore test।</li>
+<li class="mut">সৎ কথা: কোনো system-ই ১০০% hack-proof গ্যারান্টি দেওয়া যায় না — লক্ষ্য স্তরে স্তরে সুরক্ষা, যাতে আক্রমণ কঠিন হয় আর ক্ষতি সীমিত থাকে।</li>
+</ul></div>
+
+<h2><span class="n">07</span>Free Hosting (২৪/৭)</h2>
+<div class="card"><ul>
+<li><b class="k">Oracle Cloud Always Free + Cloudflare Free</b> — এক VM-এই শুরুতে API, worker, PostgreSQL, Redis চলবে (১০–১২ user-এর জন্য যথেষ্ট)।</li>
+<li>Oracle Always Free ARM: প্রায় 2 OCPU + 12 GB RAM, মাসে 10 TB outbound। Cloudflare R2 free tier-এ 10 GB storage, egress ফ্রি।</li>
+<li class="warn">খেয়াল রাখতে হবে:</b> Oracle signup-এ সাধারণত card verification লাগে, পছন্দের region-এ free capacity নাও থাকতে পারে, idle instance reclaim হতে পারে।</li>
+<li>Render Free নয় — ১৫ মিনিটে ঘুমিয়ে যায়। Free hosting-এ ১ লাখ simultaneous full-speed download হবে না, queue-তে ধীর হবে — কিন্তু architecture এমন যে পরে scale করা যাবে।</li>
+</ul></div>
+
+<h2><span class="n">08</span>Technology — সিদ্ধান্ত বাকি</h2>
+<table>
+<tr><th></th><th>Flutter (Dart)</th><th>Kotlin Native (Android)</th></tr>
+<tr><td><b class="k">প্ল্যাটফর্ম</b></td><td>Android + iOS, এক codebase</td><td>শুধু Android (iOS পরে Swift)</td></tr>
+<tr><td><b class="k">Size</b></td><td>Android ~10–15 MB, iOS ~15–25 MB</td><td>5–10 MB সম্ভব</td></tr>
+<tr><td><b class="k">RAM / Smooth</b></td><td>2 GB-তে মূল কাজ smooth, 4 GB-তে পুরো smooth</td><td>সবচেয়ে কম RAM, heavy load-এ সবচেয়ে smooth</td></tr>
+<tr><td><b class="k">Background download</b></td><td>plugin দিয়ে</td><td>WorkManager — সবচেয়ে নির্ভরযোগ্য</td></tr>
+<tr><td><b class="k">বানানোর গতি</b></td><td><span class="ok">দ্রুত</span>, UI একবার</td><td>Android দ্রুত, iOS আলাদা করে পরে</td></tr>
+</table>
+<div class="card"><ul>
+<li><b class="k">Flutter হলে:</b> Riverpod, go_router, Dio, Drift (SQLite history), cached_network_image, just_audio + video_player, background_downloader। iOS build-এর জন্য Mac বা GitHub Actions macOS runner।</li>
+<li><b class="k">Kotlin হলে:</b> Jetpack Compose, WorkManager, Media3 ExoPlayer, Coil, DataStore, R8 shrinking। চালাকি: Kotlin Multiplatform দিয়ে shared logic রাখলে পরে iOS-এ শুধু SwiftUI UI বানালেই হবে।</li>
+<li><b class="k">Backend (দুটোতেই):</b> Python FastAPI + yt-dlp + FFmpeg, PostgreSQL, Redis।</li>
+<li><b class="k">Code:</b> GitHub <a href="https://github.com/Mahim0007">Mahim0007</a>-এর repository-তে সব project-এর code push হবে।</li>
+</ul></div>
+
+<h2><span class="n">09</span>Optimization — top-notch, low-end smooth</h2>
+<div class="card"><ul>
+<li>Download <b class="k">streaming-এ সরাসরি ফাইলে</b> লেখা, পুরো ফাইল কখনো RAM-এ নয়</li>
+<li>RAM budget: idle ~120 MB, download চলাকালে ~180 MB-র মধ্যে (Flutter ধরে)</li>
+<li>2 GB ডিভাইসে auto <b class="k">low-end mode</b>: animation/blur কম, thumbnail cache 30–50 MB, একসাথে ১টা download, player buffer ছোট; 4 GB+ হলে সব পুরো শক্তিতে</li>
+<li>Thumbnail ছোট size-এ decode + cache limit, history list-এ lazy loading/pagination</li>
+<li>Font subset, SVG/vector icon, blur/glass ও shadow কম — low-end GPU-তে চাপ কম</li>
+<li>Release build: AOT, obfuscate, tree-shaking; Android-এ split-per-abi/App Bundle, R8</li>
+<li>Background download OS-এর নিজের system দিয়ে — battery ও RAM বাঁচে</li>
+<li>বড় SDK নয় (Firebase Analytics জাতীয়), প্রতি release-এ size analysis</li>
+<li>2 GB RAM ফোনে profile করে test — frame rate ও RAM মেপে</li>
+</ul></div>
+
+<h2><span class="n">10</span>সৎ সীমাবদ্ধতা</h2>
+<div class="card"><ul>
+<li>অ্যাপে login/age gate নেই, কিন্তু প্ল্যাটফর্মের নিজের login, age-verification, private content বা DRM bypass গ্যারান্টি দেওয়া যায় না — public content-ই বাস্তব ভিত্তি। নিজের/অনুমতিপ্রাপ্ত/public-domain content-এর জন্য অ্যাপটা সাজানো হবে।</li>
+<li>YouTube downloader Google Play-তে publish নাও হতে পারে — নিজের website থেকে সরাসরি APK দেওয়া লাগতে পারে। iOS-এ App Store review ও Apple Developer account ($99/বছর) লাগবে।</li>
+</ul></div>
+
+<h2><span class="n">11</span>কাজের ধাপ (শুরু হয়নি)</h2>
+<div class="card"><ul>
+<li><b class="k">Phase 1 — MVP:</b> অ্যাপ, paste/clipboard popup, Share Intent, ৫ প্ল্যাটফর্ম, video quality + MP3, guest mode, progress/history</li>
+<li><b class="k">Phase 2:</b> Login ও শক্ত security</li>
+<li><b class="k">Phase 3:</b> Scale প্রস্তুতি — queue, autoscaling worker, CDN, cache/dedupe, monitoring, load test</li>
+<li><b class="k">Phase 4:</b> Launch/distribution পরিকল্পনা</li>
+</ul>
+<p class="mut">খোলা সিদ্ধান্ত: Flutter নাকি Kotlin, login-এ Google থাকবে কিনা, Oracle card verification-এর জন্য card আছে কিনা, কবে কাজ শুরু হবে।</p></div>
+
+<footer>Linkora Master Plan · Kaiser-এর প্রজেক্ট · Design: Figma · Code: GitHub Mahim0007</footer>
+</div></body></html>

@@ -1,0 +1,8 @@
+.env
+__pycache__/
+*.pyc
+linkora.db
+linkora.db-*
+downloads/
+.pytest_cache/
+.venv/

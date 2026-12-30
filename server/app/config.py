@@ -1,0 +1,99 @@
+"""Environment-driven configuration. No secrets live in code.
+
+Every value can be overridden with an environment variable (see .env.example).
+In production (LINKORA_ENV=production) a strong LINKORA_SECRET_KEY is
+mandatory; the app refuses to boot without one instead of silently using a
+guessable default.
+"""
+from __future__ import annotations
+
+import os
+import secrets
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+def _csv(name: str) -> list[str]:
+    raw = os.environ.get(name, "")
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+@dataclass
+class Settings:
+    env: str = field(default_factory=lambda: os.environ.get("LINKORA_ENV", "development"))
+    secret_key: str = field(default_factory=lambda: os.environ.get("LINKORA_SECRET_KEY", ""))
+
+    # Storage / infra
+    database_url: str = field(default_factory=lambda: os.environ.get("DATABASE_URL", ""))
+    sqlite_path: str = field(
+        default_factory=lambda: os.environ.get("LINKORA_SQLITE_PATH", "linkora.db")
+    )
+    redis_url: str = field(default_factory=lambda: os.environ.get("REDIS_URL", ""))
+    download_dir: str = field(
+        default_factory=lambda: os.environ.get("LINKORA_DOWNLOAD_DIR", "downloads")
+    )
+
+    # CORS: the Android/iOS app does not need CORS at all. Only list origins
+    # here if you also serve a web client. Empty = no cross-origin browser use.
+    cors_origins: list[str] = field(default_factory=lambda: _csv("LINKORA_CORS_ORIGINS"))
+    # Behind Cloudflare/a reverse proxy, set to "true" so X-Forwarded-For is
+    # trusted for rate limiting. Never enable when clients can reach the app
+    # directly, or they can spoof their IP.
+    trust_proxy: bool = field(
+        default_factory=lambda: os.environ.get("LINKORA_TRUST_PROXY", "").lower() == "true"
+    )
+
+    # Auth token lifetimes (seconds)
+    access_token_ttl: int = field(default_factory=lambda: _int("LINKORA_ACCESS_TTL", 15 * 60))
+    refresh_token_ttl: int = field(
+        default_factory=lambda: _int("LINKORA_REFRESH_TTL", 30 * 24 * 3600)
+    )
+    file_token_ttl: int = field(default_factory=lambda: _int("LINKORA_FILE_TOKEN_TTL", 10 * 60))
+
+    # Worker pool / admission control. These bounds are what keep a traffic
+    # spike from turning into a crash: excess work is queued or rejected
+    # with 503 + Retry-After instead of exhausting RAM/CPU.
+    max_concurrent_downloads: int = field(
+        default_factory=lambda: _int("LINKORA_MAX_CONCURRENT_DOWNLOADS", 3)
+    )
+    max_queued_jobs: int = field(default_factory=lambda: _int("LINKORA_MAX_QUEUED_JOBS", 100))
+    job_file_ttl: int = field(default_factory=lambda: _int("LINKORA_JOB_FILE_TTL", 3600))
+    max_download_bytes: int = field(
+        default_factory=lambda: _int("LINKORA_MAX_DOWNLOAD_BYTES", 2 * 1024**3)
+    )
+
+    # yt-dlp subprocess guards
+    resolve_timeout: int = field(default_factory=lambda: _int("LINKORA_RESOLVE_TIMEOUT", 45))
+    download_timeout: int = field(
+        default_factory=lambda: _int("LINKORA_DOWNLOAD_TIMEOUT", 30 * 60)
+    )
+    resolve_cache_ttl: int = field(default_factory=lambda: _int("LINKORA_RESOLVE_CACHE_TTL", 900))
+
+    # Rate limits (token bucket: capacity per refill window in seconds)
+    guest_resolve_per_min: int = field(default_factory=lambda: _int("LINKORA_GUEST_RESOLVE_PM", 10))
+    user_resolve_per_min: int = field(default_factory=lambda: _int("LINKORA_USER_RESOLVE_PM", 30))
+    guest_jobs_per_hour: int = field(default_factory=lambda: _int("LINKORA_GUEST_JOBS_PH", 20))
+    user_jobs_per_hour: int = field(default_factory=lambda: _int("LINKORA_USER_JOBS_PH", 100))
+    global_per_min: int = field(default_factory=lambda: _int("LINKORA_GLOBAL_PM", 240))
+
+    max_request_bytes: int = field(default_factory=lambda: _int("LINKORA_MAX_REQUEST_BYTES", 65536))
+
+    def __post_init__(self) -> None:
+        if not self.secret_key:
+            if self.env == "production":
+                raise RuntimeError(
+                    "LINKORA_SECRET_KEY must be set in production "
+                    "(generate one: python3 -c \"import secrets; print(secrets.token_urlsafe(48))\")"
+                )
+            # Dev convenience only: ephemeral key, tokens die on restart.
+            self.secret_key = secrets.token_urlsafe(48)
+        if self.env == "production" and len(self.secret_key) < 32:
+            raise RuntimeError("LINKORA_SECRET_KEY is too short (need >= 32 chars)")
+        Path(self.download_dir).mkdir(parents=True, exist_ok=True)
