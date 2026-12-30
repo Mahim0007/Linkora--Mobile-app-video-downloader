@@ -50,6 +50,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import app.linkora.data.DownloadItem
+import app.linkora.data.FormatOption
+import app.linkora.data.ResolvedMedia
+import app.linkora.engine.OnDevice
 import app.linkora.data.DownloadState
 import app.linkora.data.MediaKind
 import app.linkora.data.Platform
@@ -174,7 +177,7 @@ private fun LinkoraRoot(
             homeState = HomeState.Loading(url = clean)
             // Instant title/thumbnail (oEmbed) while formats resolve.
             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                val preview = app.linkora.engine.OnDevice.quickPreview(clean)
+                val preview = OnDevice.quickPreview(clean)
                 if (preview != null) {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                         val cur = homeState
@@ -517,14 +520,14 @@ private fun LinkoraRoot(
                             onExtractAudio = { item ->
                                 // P05 extract: queue MP3 320k of the same link.
                                 app.engine.enqueue(
-                                    app.linkora.data.ResolvedMedia(
+                                    ResolvedMedia(
                                         url = item.url, platform = item.platform,
                                         title = item.title, author = item.author,
                                         durationSec = 0,
                                         thumbnailUrl = item.thumbnailUrl,
                                         formats = emptyList(),
                                     ),
-                                    app.linkora.data.FormatOption(
+                                    FormatOption(
                                         formatId = "mp3-320", kind = MediaKind.AUDIO,
                                         label = "MP3 \u00b7 320 kbps",
                                         detail = "Studio audio", sizeBytes = 0,
