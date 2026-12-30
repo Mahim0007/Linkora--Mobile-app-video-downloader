@@ -26,6 +26,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -41,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +70,10 @@ import app.linkora.data.Platform
 import app.linkora.data.formatBytes
 import app.linkora.theme.LocalLinkoraColors
 
+private enum class LibrarySort(val label: String) {
+    NEWEST("Newest"), OLDEST("Oldest"), LARGEST("Largest"), NAME("Name")
+}
+
 @Composable
 fun LibraryScreen(
     items: List<DownloadItem>,
@@ -78,33 +86,70 @@ fun LibraryScreen(
     onRename: (Long, String) -> Unit,
     onShare: (DownloadItem) -> Unit,
     onPasteLink: () -> Unit,
+    onToggleFavorite: (DownloadItem) -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("All") }
+    var sort by remember { mutableStateOf(LibrarySort.NEWEST) }
     var optionsFor by remember { mutableStateOf<DownloadItem?>(null) }
     var downloadingFor by remember { mutableStateOf<DownloadItem?>(null) }
+    var selecting by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var confirmDeleteSelected by remember { mutableStateOf(false) }
+
+    // Keep selection honest as items change underneath (download finishes,
+    // item deleted elsewhere); leave select mode when nothing is saved.
+    LaunchedEffect(items) {
+        val savedIds = items.filter { it.state == DownloadState.DONE }
+            .mapTo(HashSet()) { it.id }
+        selectedIds = selectedIds.intersect(savedIds)
+        if (savedIds.isEmpty()) selecting = false
+    }
 
     val done = items.filter { it.state == DownloadState.DONE }
     val totalOnDevice = done.sumOf { it.totalBytes }
-    val filters = listOf("All", "Video", "Audio", "YouTube", "Instagram", "Facebook", "X", "Reddit")
-    val visible = items.filter { item ->
-        val matchesFilter = when (filter) {
-            "All" -> true
-            "Video" -> item.kind == MediaKind.VIDEO
-            "Audio" -> item.kind == MediaKind.AUDIO
-            else -> item.platform.label == filter
+    val filters = listOf(
+        "All", "Favorites", "Video", "Audio",
+        "YouTube", "Instagram", "Facebook", "X", "Reddit",
+    )
+    // Memoized so progress/speed ticks don't re-filter and re-sort the list.
+    val visible = remember(items, filter, query) {
+        items.filter { item ->
+            val matchesFilter = when (filter) {
+                "All" -> true
+                "Favorites" -> item.favorite
+                "Video" -> item.kind == MediaKind.VIDEO
+                "Audio" -> item.kind == MediaKind.AUDIO
+                else -> item.platform.label == filter
+            }
+            matchesFilter && (query.isBlank() ||
+                item.title.contains(query, ignoreCase = true) ||
+                item.author.contains(query, ignoreCase = true))
         }
-        matchesFilter && (query.isBlank() ||
-            item.title.contains(query, ignoreCase = true) ||
-            item.author.contains(query, ignoreCase = true))
     }
     val active = visible.filter {
         it.state == DownloadState.DOWNLOADING || it.state == DownloadState.QUEUED ||
             it.state == DownloadState.PAUSED
     }
-    val saved = visible.filter { it.state == DownloadState.DONE }
+    val saved = remember(visible, sort) {
+        val doneVisible = visible.filter { it.state == DownloadState.DONE }
+        when (sort) {
+            LibrarySort.NEWEST -> doneVisible.sortedByDescending { it.createdAt }
+            LibrarySort.OLDEST -> doneVisible.sortedBy { it.createdAt }
+            LibrarySort.LARGEST -> doneVisible.sortedByDescending { it.totalBytes }
+            LibrarySort.NAME -> doneVisible.sortedBy { it.title.lowercase() }
+        }
+    }
     val failed = visible.filter { it.state == DownloadState.FAILED }
+
+    fun toggleSelected(id: Long) {
+        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+    }
+    fun exitSelecting() {
+        selecting = false
+        selectedIds = emptySet()
+    }
 
     LazyColumn(
         Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 18.dp),
@@ -112,11 +157,80 @@ fun LibraryScreen(
     ) {
         item {
             Spacer(Modifier.height(12.dp))
-            Text("Library", color = c.ink, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
-            Text(
-                "${done.size} saved items · ${formatBytes(totalOnDevice)} on device",
-                color = c.secondaryInk, fontSize = 13.5.sp,
-            )
+            if (selecting) {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.accent.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Close, "Exit selection", tint = c.ink,
+                        modifier = Modifier.size(24.dp).clickable { exitSelecting() })
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        "${selectedIds.size} selected", color = c.ink,
+                        fontWeight = FontWeight.Bold, fontSize = 16.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        if (selectedIds.size == saved.size && saved.isNotEmpty())
+                            "Clear" else "Select all",
+                        color = c.secondaryInk, fontWeight = FontWeight.Bold,
+                        fontSize = 13.5.sp,
+                        modifier = Modifier.clickable {
+                            selectedIds =
+                                if (selectedIds.size == saved.size && saved.isNotEmpty())
+                                    emptySet()
+                                else saved.mapTo(HashSet()) { it.id }
+                        }.padding(8.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Row(
+                        Modifier.clip(RoundedCornerShape(12.dp))
+                            .background(if (selectedIds.isEmpty()) c.raised else c.accentSoft)
+                            .clickable(enabled = selectedIds.isNotEmpty()) {
+                                confirmDeleteSelected = true
+                            }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Filled.Delete, "Delete selected",
+                            tint = if (selectedIds.isEmpty()) c.mutedInk else c.accent,
+                            modifier = Modifier.size(19.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "Delete",
+                            color = if (selectedIds.isEmpty()) c.mutedInk else c.accent,
+                            fontWeight = FontWeight.Bold, fontSize = 13.5.sp,
+                        )
+                    }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Library", color = c.ink, fontSize = 30.sp,
+                            fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            "${done.size} saved items · ${formatBytes(totalOnDevice)} on device",
+                            color = c.secondaryInk, fontSize = 13.5.sp,
+                        )
+                    }
+                    if (done.isNotEmpty()) {
+                        Text(
+                            "Select", color = c.secondaryInk,
+                            fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                            modifier = Modifier.clip(RoundedCornerShape(12.dp))
+                                .background(c.surface)
+                                .border(1.dp, c.border, RoundedCornerShape(12.dp))
+                                .clickable { selecting = true }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(14.dp))
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.surface)
@@ -157,6 +271,33 @@ fun LibraryScreen(
                     }
                 }
             }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Sort", color = c.mutedInk, fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(10.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(LibrarySort.entries) { option ->
+                        val sel = sort == option
+                        Box(
+                            Modifier.clip(RoundedCornerShape(999.dp))
+                                .background(if (sel) c.accentSoft else c.surface)
+                                .border(
+                                    1.dp, if (sel) c.accent else c.border,
+                                    RoundedCornerShape(999.dp),
+                                )
+                                .clickable { sort = option }
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                option.label, fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (sel) c.accent else c.secondaryInk,
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         if (items.isEmpty()) {
@@ -170,12 +311,18 @@ fun LibraryScreen(
                     Icon(Icons.Filled.Search, null, tint = c.mutedInk,
                         modifier = Modifier.size(44.dp))
                     Spacer(Modifier.height(14.dp))
-                    Text("No matching files", color = c.ink,
+                    Text(
+                        if (filter == "Favorites" && query.isBlank())
+                            "No favorites yet" else "No matching files",
+                        color = c.ink,
                         fontWeight = FontWeight.Bold, fontSize = 18.sp)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Nothing in your saved history matched \"$query\". " +
-                            "Check the spelling or clear filters.",
+                        if (filter == "Favorites" && query.isBlank())
+                            "Tap the heart on any saved file to keep it here."
+                        else
+                            "Nothing in your saved history matched \"$query\". " +
+                                "Check the spelling or clear filters.",
                         color = c.secondaryInk, fontSize = 13.5.sp,
                     )
                     Spacer(Modifier.height(16.dp))
@@ -197,12 +344,42 @@ fun LibraryScreen(
             )
         }
         if (saved.isNotEmpty()) {
-            item { SectionTitle("Saved on this phone") }
+            item {
+                SectionTitle(
+                    if (filter == "Favorites") "Favorites" else "Saved on this phone"
+                )
+            }
             items(saved, key = { it.id }) { item ->
-                DownloadRow(item, onClick = { onPlay(item) }) {
-                    Icon(Icons.Filled.Share, "Options", tint = c.secondaryInk,
-                        modifier = Modifier.size(22.dp).clickable { optionsFor = item }
-                            .padding(2.dp))
+                DownloadRow(
+                    item,
+                    onClick = {
+                        if (selecting) toggleSelected(item.id) else onPlay(item)
+                    },
+                    onLongClick = {
+                        if (!selecting) {
+                            selecting = true
+                            selectedIds = setOf(item.id)
+                        }
+                    },
+                    selected = if (selecting) item.id in selectedIds else null,
+                ) {
+                    if (!selecting) {
+                        Icon(
+                            if (item.favorite) Icons.Filled.Favorite
+                            else Icons.Filled.FavoriteBorder,
+                            if (item.favorite) "Remove from favorites"
+                            else "Add to favorites",
+                            tint = if (item.favorite) c.accent else c.mutedInk,
+                            modifier = Modifier.size(23.dp)
+                                .clickable { onToggleFavorite(item) }
+                                .padding(2.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Icon(Icons.Filled.MoreVert, "Options", tint = c.secondaryInk,
+                            modifier = Modifier.size(23.dp)
+                                .clickable { optionsFor = item }
+                                .padding(2.dp))
+                    }
                 }
             }
         }
@@ -226,6 +403,7 @@ fun LibraryScreen(
             onShare = { optionsFor = null; onShare(item) },
             onRename = { name -> onRename(item.id, name) },
             onDelete = { optionsFor = null; onDelete(item) },
+            onToggleFavorite = { optionsFor = null; onToggleFavorite(item) },
         )
     }
     downloadingFor?.let { item ->
@@ -240,6 +418,40 @@ fun LibraryScreen(
             onPause = { onPause(live.id) },
             onResume = { onResume(live.id) },
             onCancel = { downloadingFor = null; onCancel(live.id) },
+        )
+    }
+    if (confirmDeleteSelected) {
+        val selectedItems = saved.filter { it.id in selectedIds }
+        AlertDialog(
+            onDismissRequest = { confirmDeleteSelected = false },
+            title = {
+                Text(
+                    "Delete ${selectedItems.size} " +
+                        if (selectedItems.size == 1) "file?" else "files?"
+                )
+            },
+            text = {
+                Text(
+                    "The selected ${selectedItems.size} saved " +
+                        (if (selectedItems.size == 1) "file" else "files") +
+                        " (${formatBytes(selectedItems.sumOf { it.totalBytes })}) " +
+                        "will be permanently removed from Linkora and device storage."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDeleteSelected = false
+                    selectedItems.forEach { onDelete(it) }
+                    exitSelecting()
+                }) {
+                    Text("Delete", color = c.accent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteSelected = false }) {
+                    Text("Cancel")
+                }
+            },
         )
     }
 }
@@ -486,6 +698,7 @@ private fun FileOptionsSheet(
     onShare: () -> Unit,
     onRename: (String) -> Unit,
     onDelete: () -> Unit,
+    onToggleFavorite: () -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
     var showRename by remember { mutableStateOf(false) }
@@ -517,6 +730,11 @@ private fun FileOptionsSheet(
                 if (item.kind == MediaKind.AUDIO) "Play audio" else "Play video",
                 "Open in Linkora Studio Player") { onPlay() }
             OptionRow(Icons.Filled.Share, "Share file", "WhatsApp, Telegram, Files") { onShare() }
+            OptionRow(
+                if (item.favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                if (item.favorite) "Remove from favorites" else "Add to favorites",
+                "Find it fast with the Favorites filter",
+            ) { onToggleFavorite() }
             OptionRow(Icons.Filled.Edit, "Rename file", "Edit title stored on device") {
                 showRename = true
             }
