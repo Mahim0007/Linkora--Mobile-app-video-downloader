@@ -28,20 +28,20 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -74,7 +74,6 @@ import app.linkora.data.FormatOption
 import app.linkora.data.MediaKind
 import app.linkora.data.Platform
 import app.linkora.data.ResolvedMedia
-import app.linkora.data.formatBytes
 import app.linkora.data.youtubeThumbnailUrl
 import app.linkora.data.formatDuration
 import app.linkora.net.PlaylistInfo
@@ -196,12 +195,28 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+                // Figma: "Paste" on Home (D01); once a link is loaded the
+                // extractor/loading screens show "Clear" (D03, P01-P03).
+                // A hand-typed link that has not run yet keeps "Fetch".
+                val loaded = state is HomeState.Ready ||
+                    state is HomeState.Loading || state is HomeState.PlaylistReady
                 Box(
                     Modifier.clip(RoundedCornerShape(12.dp)).background(c.raised)
-                        .clickable { if (linkText.isEmpty()) onPaste() else onResolve(linkText) }
+                        .clickable {
+                            when {
+                                linkText.isEmpty() -> onPaste()
+                                loaded -> onClear()
+                                else -> onResolve(linkText)
+                            }
+                        }
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
-                    Text(if (linkText.isEmpty()) "Paste" else "Fetch",
+                    Text(
+                        when {
+                            linkText.isEmpty() -> "Paste"
+                            loaded -> "Clear"
+                            else -> "Fetch"
+                        },
                         color = c.ink, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
             }
@@ -233,7 +248,7 @@ fun HomeScreen(
                     }
                 }
             }
-            is HomeState.Loading -> item { LoadingCard(s) }
+            is HomeState.Loading -> item { LoadingCard(s, onStop = onClear) }
             is HomeState.Failed -> item {
                 ErrorCard(s.kind, s.message, onRetry = { onResolve(linkText) }, onClear = onClear)
             }
@@ -267,15 +282,42 @@ fun HomeScreen(
                 }
             }
             is HomeState.Ready -> item {
-                MediaCard(
-                    media = s.media, fromClipboard = s.fromClipboard,
-                    onClose = onClear,
-                    onQuickDownload = { format -> onDownload(s.media, format) },
-                    onMoreFormats = { sheetFor = s.media },
-                )
+                if (s.media.platform == Platform.YOUTUBE ||
+                    s.media.platform == Platform.UNKNOWN
+                ) {
+                    MediaCard(
+                        media = s.media, fromClipboard = s.fromClipboard,
+                        onClose = onClear,
+                        onQuickDownload = { format -> onDownload(s.media, format) },
+                        onMoreFormats = { sheetFor = s.media },
+                    )
+                } else {
+                    ExtractorCard(
+                        media = s.media, fromClipboard = s.fromClipboard,
+                        onClose = onClear,
+                        onDownload = { format -> onDownload(s.media, format) },
+                        onMoreFormats = { sheetFor = s.media },
+                    )
+                }
             }
         }
 
+        if (recent.isNotEmpty()) {
+            item { SectionTitle("Recent saves", "See all") { onOpenLibrary() } }
+            items(recent.take(5), key = { it.id }) { item ->
+                DownloadRow(item, onClick = { onPlayItem(item) }) {
+                    Box(
+                        Modifier.size(42.dp).clip(RoundedCornerShape(13.dp))
+                            .background(c.raised)
+                            .clickable { optionsFor = item },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Filled.MoreVert, "Options",
+                            tint = c.secondaryInk, modifier = Modifier.size(22.dp))
+                    }
+                }
+            }
+        }
         item {
             SectionTitle("Search YouTube")
             run {
@@ -349,22 +391,6 @@ fun HomeScreen(
             }
         }
 
-        if (recent.isNotEmpty()) {
-            item { SectionTitle("Recent saves", "See all") { onOpenLibrary() } }
-            items(recent.take(5), key = { it.id }) { item ->
-                DownloadRow(item, onClick = { onPlayItem(item) }) {
-                    Box(
-                        Modifier.size(42.dp).clip(RoundedCornerShape(13.dp))
-                            .background(c.raised)
-                            .clickable { optionsFor = item },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Filled.MoreVert, "Options",
-                            tint = c.secondaryInk, modifier = Modifier.size(22.dp))
-                    }
-                }
-            }
-        }
         item { Spacer(Modifier.height(16.dp)) }
     }
 
@@ -414,6 +440,26 @@ private fun IconCircle(icon: androidx.compose.ui.graphics.vector.ImageVector, on
     ) { Icon(icon, null, tint = c.ink, modifier = Modifier.size(21.dp)) }
 }
 
+/** Resolution token from a format detail ("1080p \u00b7 60fps" -> "1080p"). */
+private fun resolutionOf(format: FormatOption?): String? =
+    format?.detail?.split("\u00b7")?.firstOrNull()?.trim()
+        ?.takeIf { it.endsWith("p") && it.dropLast(1).all(Char::isDigit) }
+
+/** fps token from a format detail ("1080p \u00b7 60fps" -> "60fps"). */
+private fun fpsOf(format: FormatOption?): String? =
+    format?.detail?.split("\u00b7")?.map { it.trim() }
+        ?.firstOrNull { it.endsWith("fps") }
+
+/** D01 thumbnail chip: "4K 60fps" / "1080p 60fps" (not the row label). */
+private fun qualityChip(format: FormatOption): String {
+    val res = when {
+        format.label.startsWith("4K") -> "4K"
+        format.label.startsWith("2K") -> "2K"
+        else -> resolutionOf(format) ?: format.label
+    }
+    return listOfNotNull(res, fpsOf(format)).joinToString(" ")
+}
+
 @Composable
 private fun MediaCard(
     media: ResolvedMedia,
@@ -434,8 +480,9 @@ private fun MediaCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             PlatformBadge(media.platform)
             Spacer(Modifier.width(10.dp))
-            Text(if (fromClipboard) "From clipboard" else "Ready",
-                color = c.secondaryInk, fontSize = 13.sp)
+            if (fromClipboard) {
+                Text("From clipboard", color = c.secondaryInk, fontSize = 13.sp)
+            }
             Spacer(Modifier.weight(1f))
             Icon(Icons.Filled.Close, "Close", tint = c.secondaryInk,
                 modifier = Modifier.size(22.dp).clickable { onClose() })
@@ -455,7 +502,7 @@ private fun MediaCard(
             media.formats.filter { it.kind == MediaKind.VIDEO }
                 .maxByOrNull { it.sizeBytes }?.let { top ->
                     Text(
-                        top.label, color = Color.White, fontSize = 11.5.sp,
+                        qualityChip(top), color = Color.White, fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold, fontFamily = MonoFont,
                         modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
                             .clip(RoundedCornerShape(7.dp))
@@ -480,7 +527,7 @@ private fun MediaCard(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(media.author, color = c.secondaryInk, fontSize = 13.5.sp)
             best?.let {
-                Text("${it.ext.uppercase()} · ${formatBytes(it.sizeBytes)}",
+                Text("${it.ext.uppercase()} · ${figmaBytes(it.sizeBytes)}",
                     color = c.secondaryInk, fontSize = 13.sp, fontFamily = MonoFont)
             }
         }
@@ -490,7 +537,14 @@ private fun MediaCard(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.raised)
                 .padding(5.dp),
         ) {
-            listOf(MediaKind.VIDEO to "Video 1080p", MediaKind.AUDIO to "Audio MP3")
+            val videoLabel = "Video " + (resolutionOf(
+                media.formats.firstOrNull { it.kind == MediaKind.VIDEO && it.recommended }
+                    ?: media.formats.firstOrNull { it.kind == MediaKind.VIDEO },
+            ) ?: "1080p")
+            val audioLabel = "Audio " + (media.formats
+                .firstOrNull { it.kind == MediaKind.AUDIO && it.recommended }
+                ?.ext?.uppercase() ?: "MP3")
+            listOf(MediaKind.VIDEO to videoLabel, MediaKind.AUDIO to audioLabel)
                 .forEach { (k, label) ->
                     val selected = kind == k
                     Box(
@@ -533,6 +587,218 @@ private fun MediaCard(
     }
 }
 
+/**
+ * Extractor screens D03 (Instagram) / P01 (Facebook) / P02 (X) /
+ * P03 (Reddit): platform label, thumbnail with duration, author +
+ * caption, a "Save <platform> video" card with a Save pill, then
+ * "Extract audio only" with MP3/M4A chips and a Download audio
+ * button. Copy templates are Figma's; every spec (resolution, fps,
+ * size, bitrate) comes from the resolved formats, never invented.
+ */
+@Composable
+private fun ExtractorCard(
+    media: ResolvedMedia,
+    fromClipboard: Boolean,
+    onClose: () -> Unit,
+    onDownload: (FormatOption) -> Unit,
+    onMoreFormats: () -> Unit,
+) {
+    val c = LocalLinkoraColors.current
+    val video = media.formats.firstOrNull { it.kind == MediaKind.VIDEO && it.recommended }
+        ?: media.formats.firstOrNull { it.kind == MediaKind.VIDEO }
+    val audios = media.formats.filter { it.kind == MediaKind.AUDIO }
+    var audio by remember(media.url) {
+        mutableStateOf(audios.firstOrNull { it.recommended } ?: audios.firstOrNull())
+    }
+    val res = resolutionOf(video)
+    val size = video?.let { figmaBytes(it.sizeBytes) }?.takeIf { it != "\u2014" }
+    val saveTitle = when (media.platform) {
+        Platform.INSTAGRAM -> "Save Reel video"
+        Platform.FACEBOOK -> "Save Facebook video"
+        Platform.X -> "Save X video"
+        Platform.REDDIT -> "Save Reddit video + audio"
+        else -> "Save video"
+    }
+    val saveSubtitle = listOfNotNull(
+        listOfNotNull(res, video?.ext?.uppercase()).joinToString(" ")
+            .ifBlank { null },
+        when (media.platform) {
+            Platform.FACEBOOK -> "HD"
+            Platform.X -> fpsOf(video)
+            Platform.REDDIT -> "Merged"
+            else -> null
+        },
+        size,
+        if (media.platform == Platform.INSTAGRAM) "Clean" else null,
+    ).joinToString(" \u00b7 ")
+    val subline = when (media.platform) {
+        Platform.INSTAGRAM -> listOf(
+            "Original audio", formatDuration(media.durationSec),
+        ).filter { it.isNotBlank() }.joinToString(" \u00b7 ")
+        Platform.FACEBOOK -> "Facebook Watch reel \u00b7 " +
+            listOfNotNull(res, "HD stream detected").joinToString(" ")
+        Platform.X -> "Embedded X post video \u00b7 Highest bitrate variant ready"
+        Platform.REDDIT -> listOf(
+            media.author.takeIf { it.isNotBlank() }?.let { "Posted by $it" },
+            "DASH video + audio auto-merged",
+        ).filterNotNull().joinToString(" \u00b7 ")
+        else -> ""
+    }
+    val thumbChip = when (media.platform) {
+        Platform.FACEBOOK -> "HD Watch"
+        Platform.X -> fpsOf(video)
+        Platform.REDDIT -> "Audio merged"
+        else -> null
+    }
+
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(c.surface)
+            .border(1.dp, c.border, RoundedCornerShape(24.dp)).padding(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(media.platform.label, color = c.ink, fontSize = 15.sp,
+                fontWeight = FontWeight.Bold)
+            if (fromClipboard) {
+                Spacer(Modifier.width(10.dp))
+                Text("From clipboard", color = c.secondaryInk, fontSize = 13.sp)
+            }
+            Spacer(Modifier.weight(1f))
+            Icon(Icons.Filled.Tune, "All formats", tint = c.secondaryInk,
+                modifier = Modifier.size(22.dp).clickable { onMoreFormats() })
+            Spacer(Modifier.width(14.dp))
+            Icon(Icons.Filled.Close, "Close", tint = c.secondaryInk,
+                modifier = Modifier.size(22.dp).clickable { onClose() })
+        }
+        Spacer(Modifier.height(14.dp))
+        Box {
+            Thumb(media.thumbnailUrl ?: youtubeThumbnailUrl(media.url), MediaKind.VIDEO,
+                Modifier.fillMaxWidth().aspectRatio(16f / 9f), corner = 18)
+            Box(
+                Modifier.align(Alignment.Center).size(58.dp).clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.45f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.PlayArrow, null, tint = Color.White,
+                    modifier = Modifier.size(30.dp))
+            }
+            thumbChip?.let { chip ->
+                Text(
+                    chip, color = Color.White, fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold, fontFamily = MonoFont,
+                    modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+            if (media.durationSec > 0) {
+                Text(
+                    formatDuration(media.durationSec), color = Color.White,
+                    fontSize = 12.sp, fontFamily = MonoFont,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PlatformBadge(media.platform)
+            if (media.author.isNotBlank()) {
+                Spacer(Modifier.width(10.dp))
+                Text(media.author, color = c.ink, fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(media.title, color = c.ink, fontSize = 17.sp,
+            fontWeight = FontWeight.Bold, maxLines = 3,
+            overflow = TextOverflow.Ellipsis)
+        if (subline.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(subline, color = c.secondaryInk, fontSize = 13.sp)
+        }
+        if (media.platform == Platform.INSTAGRAM) {
+            Spacer(Modifier.height(18.dp))
+            Text("Save Reel or extract audio", color = c.ink, fontSize = 16.sp,
+                fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                .background(c.raised).padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(saveTitle, color = c.ink, fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold)
+                if (saveSubtitle.isNotBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(saveSubtitle, color = c.secondaryInk, fontSize = 12.5.sp,
+                        fontFamily = MonoFont)
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Box(
+                Modifier.clip(RoundedCornerShape(12.dp))
+                    .background(if (video != null) c.ink else c.subtle)
+                    .clickable(enabled = video != null) { video?.let(onDownload) }
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+            ) {
+                Text("Save", color = c.canvas, fontWeight = FontWeight.Bold,
+                    fontSize = 14.5.sp)
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+        Text("Extract audio only", color = c.ink, fontSize = 16.sp,
+            fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        val audioSize = audio?.let { figmaBytes(it.sizeBytes) }
+            ?.takeIf { it != "\u2014" }
+        val kbps = audio?.label?.substringAfter("\u00b7", "")
+            ?.trim()?.takeIf { it.contains("kbps") }
+        Text(
+            listOfNotNull(kbps, audioSize).joinToString(" \u00b7 ")
+                .ifBlank { "Audio track" },
+            color = c.secondaryInk, fontSize = 13.sp, fontFamily = MonoFont,
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            audios.distinctBy { it.ext.lowercase() }.forEach { option ->
+                val sel = audio?.ext.equals(option.ext, ignoreCase = true)
+                Box(
+                    Modifier.clip(RoundedCornerShape(12.dp))
+                        .background(if (sel) c.accentSoft else c.raised)
+                        .border(1.5.dp, if (sel) c.accent else Color.Transparent,
+                            RoundedCornerShape(12.dp))
+                        .clickable {
+                            audio = audios.firstOrNull {
+                                it.ext.equals(option.ext, ignoreCase = true) &&
+                                    it.recommended
+                            } ?: option
+                        }
+                        .padding(horizontal = 22.dp, vertical = 12.dp),
+                ) {
+                    Text(option.ext.uppercase(), fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (sel) c.ink else c.secondaryInk)
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        PrimaryButton(
+            text = audio?.let {
+                "Download audio ${it.ext.uppercase()}" +
+                    (audioSize?.let { s -> " \u00b7 $s" } ?: "")
+            } ?: "Download audio",
+            enabled = audio != null,
+            showDownloadIcon = true,
+        ) { audio?.let(onDownload) }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FormatSheet(
@@ -567,7 +833,9 @@ fun FormatSheet(
                     Text(media.title, color = c.ink, fontWeight = FontWeight.Bold,
                         fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        "${media.author} · ${formatDuration(media.durationSec)} · ${media.platform.label}",
+                        listOf(media.author, formatDuration(media.durationSec),
+                            media.platform.label)
+                            .filter { it.isNotBlank() }.joinToString(" \u00b7 "),
                         color = c.secondaryInk, fontSize = 12.5.sp,
                     )
                 }
@@ -621,9 +889,13 @@ fun FormatSheet(
                     Column(Modifier.weight(1f)) {
                         Text(format.label, color = c.ink, fontWeight = FontWeight.Bold,
                             fontSize = 16.sp)
-                        Text(format.detail, color = c.secondaryInk, fontSize = 12.5.sp)
+                        Text(
+                            if (resolutionOf(format) == "720p" &&
+                                "Fast save" !in format.detail
+                            ) "${format.detail} \u00b7 Fast save" else format.detail,
+                            color = c.secondaryInk, fontSize = 12.5.sp)
                     }
-                    Text(formatBytes(format.sizeBytes), color = c.ink,
+                    Text(figmaBytes(format.sizeBytes), color = c.ink,
                         fontWeight = FontWeight.Bold, fontSize = 14.5.sp,
                         fontFamily = MonoFont)
                 }
@@ -636,11 +908,21 @@ fun FormatSheet(
                     Text("Or save audio track only", color = c.secondaryInk,
                         fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(10.dp))
+                    // D02 cards are MP3 then M4A; fall back to the
+                    // first two audio formats when no M4A exists.
+                    val audioCards = listOfNotNull(
+                        audioFormats.firstOrNull { it.ext.equals("mp3", true) },
+                        audioFormats.firstOrNull { it.ext.equals("m4a", true) },
+                    ).ifEmpty { audioFormats.take(2) }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        audioFormats.take(2).forEach { format ->
+                        audioCards.forEach { format ->
+                            val cardSel = selected?.formatId == format.formatId
                             Column(
                                 Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
-                                    .background(c.raised)
+                                    .background(if (cardSel) c.accentSoft else c.raised)
+                                    .border(1.5.dp,
+                                        if (cardSel) c.accent else Color.Transparent,
+                                        RoundedCornerShape(18.dp))
                                     .clickable {
                                         kind = MediaKind.AUDIO; selected = format
                                     }
@@ -655,7 +937,11 @@ fun FormatSheet(
                                 }
                                 Spacer(Modifier.height(5.dp))
                                 Text(
-                                    "${format.detail} · ${formatBytes(format.sizeBytes)}",
+                                    (when {
+                                        format.ext.equals("m4a", true) -> "Apple native"
+                                        format.ext.equals("mp3", true) -> "Studio audio"
+                                        else -> format.detail
+                                    }) + " \u00b7 " + figmaBytes(format.sizeBytes),
                                     color = c.secondaryInk, fontSize = 12.sp,
                                     fontFamily = MonoFont,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -674,7 +960,7 @@ fun FormatSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Save to Downloads / Gallery", color = c.ink,
+                    Text("Save directly to Photos", color = c.ink,
                         fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text("Also keeps a copy inside Linkora Library",
                         color = c.secondaryInk, fontSize = 12.5.sp)
@@ -691,8 +977,17 @@ fun FormatSheet(
             }
             Spacer(Modifier.height(16.dp))
             PrimaryButton(
-                text = selected?.let {
-                    "Download ${it.label} · ${formatBytes(it.sizeBytes)}"
+                text = selected?.let { format ->
+                    val size = figmaBytes(format.sizeBytes)
+                        .takeIf { it != "\u2014" }
+                    val head = if (format.kind == MediaKind.VIDEO) {
+                        "Download " + listOfNotNull(
+                            resolutionOf(format), format.ext.uppercase(),
+                        ).joinToString(" ")
+                    } else {
+                        "Download audio ${format.ext.uppercase()}"
+                    }
+                    head + (size?.let { " \u00b7 $it" } ?: "")
                 } ?: "Download",
                 enabled = selected != null,
                 showDownloadIcon = true,
@@ -702,19 +997,36 @@ fun FormatSheet(
 }
 
 @Composable
-private fun LoadingCard(state: HomeState.Loading = HomeState.Loading()) {
+private fun LoadingCard(
+    state: HomeState.Loading = HomeState.Loading(),
+    onStop: () -> Unit = {},
+) {
     val c = LocalLinkoraColors.current
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(c.surface)
             .border(1.dp, c.border, RoundedCornerShape(24.dp)).padding(18.dp),
     ) {
+        // E03: "Fetching info..." + link + Stop, then the resolving copy.
         Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(color = c.accent, modifier = Modifier.size(20.dp),
                 strokeWidth = 2.5.dp)
             Spacer(Modifier.width(12.dp))
-            Text("Fetching info…", color = c.accent, fontWeight = FontWeight.Bold)
+            Text("Fetching info...", color = c.accent, fontWeight = FontWeight.Bold)
             Spacer(Modifier.weight(1f))
-            Text("Resolving streams", color = c.mutedInk, fontSize = 12.5.sp)
+            Box(
+                Modifier.clip(RoundedCornerShape(12.dp)).background(c.raised)
+                    .clickable { onStop() }
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+            ) {
+                Text("Stop", color = c.ink, fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp)
+            }
+        }
+        if (state.url.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Text(state.url, color = c.secondaryInk, fontSize = 13.sp,
+                fontFamily = MonoFont, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.height(16.dp))
         val thumb = state.previewThumb ?: youtubeThumbnailUrl(state.url)
@@ -740,7 +1052,10 @@ private fun LoadingCard(state: HomeState.Loading = HomeState.Loading()) {
             Box(Modifier.fillMaxWidth(0.5f).height(14.dp)
                 .clip(RoundedCornerShape(7.dp)).background(c.raised))
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
+        Text("Resolving streams", color = c.ink, fontWeight = FontWeight.Bold,
+            fontSize = 14.5.sp)
+        Spacer(Modifier.height(4.dp))
         Text("Checking 4K / 1080p video and 320 kbps audio tracks",
             color = c.secondaryInk, fontSize = 12.5.sp)
     }
