@@ -7,6 +7,7 @@ import android.os.Build
 import android.util.Base64
 import app.linkora.data.Prefs
 import app.linkora.data.ResolvedMedia
+import app.linkora.data.youtubeThumbnailUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -41,8 +42,40 @@ data class AccountActivity(
     val events: List<LoginEventInfo>,
 )
 
+data class PlaylistItem(
+    val title: String,
+    val url: String,
+    val durationSec: Long,
+    val thumbnailUrl: String?,
+    val uploader: String,
+)
+
+data class PlaylistInfo(
+    val title: String,
+    val uploader: String,
+    val platform: Platform,
+    val items: List<PlaylistItem>,
+)
+
+/** One YouTube search result (server /api/search is YouTube-only). */
+data class SearchItem(
+    val title: String,
+    val url: String,
+    val durationSec: Long,
+    val thumbnailUrl: String?,
+    val uploader: String,
+)
+
+data class MeInfo(val email: String, val emailVerified: Boolean)
+
+/** forgot-password outcome. [devToken] is only ever present when the
+ *  server runs in a non-production environment (for testing without
+ *  SMTP); production sends the code by email only. */
+data class ForgotResult(val message: String, val devToken: String?)
+
 sealed class ResolveResult {
     data class Ok(val media: ResolvedMedia) : ResolveResult()
+    data class Playlist(val playlist: PlaylistInfo) : ResolveResult()
     data class Error(val kind: Kind, val message: String) : ResolveResult()
     enum class Kind { INVALID, PRIVATE, OFFLINE, SERVER_BUSY, UNKNOWN }
 }
@@ -65,6 +98,9 @@ class Api(private val prefs: Prefs) {
      *  a typed http:// URL) is ignored and the app stays in demo mode. */
     private fun base(): String =
         prefs.serverUrl.takeIf { it.startsWith("https://") } ?: ""
+
+    /** True when a real (https) server is configured; false = demo mode. */
+    val hasServer: Boolean get() = base().isNotEmpty()
 
     private data class HttpResult(val code: Int, val text: String) {
         val isSuccessful: Boolean get() = code in 200..299
@@ -187,7 +223,14 @@ class Api(private val prefs: Prefs) {
                 !resp.isSuccessful -> ResolveResult.Error(
                     ResolveResult.Kind.UNKNOWN, "Server error (${resp.code}). Try again."
                 )
-                else -> ResolveResult.Ok(parseResolved(url, platform, JSONObject(resp.text)))
+                else -> {
+                    val j = JSONObject(resp.text)
+                    if (j.optString("type") == "playlist") {
+                        ResolveResult.Playlist(parsePlaylist(platform, j))
+                    } else {
+                        ResolveResult.Ok(parseResolved(url, platform, j))
+                    }
+                }
             }
         } catch (e: IOException) {
             ResolveResult.Error(
@@ -233,8 +276,33 @@ class Api(private val prefs: Prefs) {
             title = j.optString("title", "Untitled"),
             author = j.optString("uploader").ifEmpty { platform.label },
             durationSec = j.optLong("duration_seconds", 0),
-            thumbnailUrl = j.optString("thumbnail").ifEmpty { null },
+            thumbnailUrl = j.optString("thumbnail").ifBlank { null }
+                ?: youtubeThumbnailUrl(url),
             formats = formats,
+        )
+    }
+
+    private fun parsePlaylist(platform: Platform, j: JSONObject): PlaylistInfo {
+        val items = mutableListOf<PlaylistItem>()
+        val arr = j.optJSONArray("items")
+        if (arr != null) for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val itemUrl = o.optString("url")
+            if (itemUrl.isEmpty()) continue
+            items += PlaylistItem(
+                title = o.optString("title", "Untitled"),
+                url = itemUrl,
+                durationSec = o.optLong("duration_seconds", 0),
+                thumbnailUrl = o.optString("thumbnail").ifBlank { null }
+                        ?: youtubeThumbnailUrl(itemUrl),
+                uploader = o.optString("uploader"),
+            )
+        }
+        return PlaylistInfo(
+            title = j.optString("title", "Playlist"),
+            uploader = j.optString("uploader"),
+            platform = platform,
+            items = items,
         )
     }
 
@@ -309,6 +377,9 @@ class Api(private val prefs: Prefs) {
                     prefs.accessToken = j.optString("access_token").ifEmpty { null }
                     prefs.refreshToken = j.optString("refresh_token").ifEmpty { null }
                     prefs.sessionId = j.optString("session_id").ifEmpty { null }
+                    if (j.has("email_verified")) {
+                        prefs.emailVerified = j.optBoolean("email_verified")
+                    }
                     prefs.userEmail = email
                     Result.success(email)
                 }
@@ -399,6 +470,355 @@ class Api(private val prefs: Prefs) {
             }
         }
 
+    // -- account recovery / verification / account management ------------
+
+    private fun serverError(resp: HttpResult, fallback: String): IOException {
+        val detail = runCatching {
+            (JSONObject(resp.text).opt("detail") as? String)?.ifEmpty { null }
+        }.getOrNull()
+        return IOException(detail ?: "$fallback (${resp.code})")
+    }
+
+    private fun noServer(what: String): IOException =
+        IOException("$what needs the Linkora server. Set it in Settings → Server, or continue as guest.")
+
+    /** POST JSON; [authed] goes through the refresh-token retry and sends
+     *  Authorization + X-Session-Id (change-password uses the session id
+     *  to keep this device signed in while revoking the others). */
+    private fun postJson(path: String, body: JSONObject, authed: Boolean): HttpResult {
+        val text = body.toString()
+        return if (authed) {
+            executeWithRefresh { token ->
+                authedBuilder("${base()}$path", token)
+                    .post(text.toRequestBody("application/json".toMediaType()))
+                    .build()
+            }
+        } else {
+            executeOnce(
+                Request.Builder().url("${base()}$path")
+                    .header("X-Device-Id", prefs.deviceId)
+                    .post(text.toRequestBody("application/json".toMediaType()))
+                    .build()
+            )
+        }
+    }
+
+    /** Always answers generically server-side (no account enumeration):
+     *  success here only means "if an account exists, a code was sent". */
+    suspend fun forgotPassword(email: String): Result<ForgotResult> =
+        withContext(Dispatchers.IO) {
+            if (!hasServer) return@withContext Result.failure(noServer("Password reset"))
+            try {
+                val resp = postJson(
+                    "/api/auth/forgot-password",
+                    JSONObject().put("email", email.trim()), authed = false,
+                )
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(
+                        serverError(resp, "Could not request a reset code"))
+                }
+                val j = JSONObject(resp.text)
+                Result.success(ForgotResult(
+                    message = j.optString("message").ifEmpty {
+                        "If an account exists for that email, a password reset code has been sent."
+                    },
+                    // Non-production servers only; null/absent in production.
+                    devToken = j.optString("dev_reset_token").ifEmpty { null },
+                ))
+            } catch (e: IOException) {
+                Result.failure(IOException("No internet connection."))
+            }
+        }
+
+    suspend fun resetPassword(token: String, newPassword: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (!hasServer) return@withContext Result.failure(noServer("Password reset"))
+            try {
+                val resp = postJson(
+                    "/api/auth/reset-password",
+                    JSONObject().put("token", token.trim())
+                        .put("new_password", newPassword),
+                    authed = false,
+                )
+                if (resp.isSuccessful) Result.success(Unit)
+                else Result.failure(serverError(resp, "Password reset failed"))
+            } catch (e: IOException) {
+                Result.failure(IOException("No internet connection."))
+            }
+        }
+
+    suspend fun verifyEmail(token: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (!hasServer) return@withContext Result.failure(noServer("Email verification"))
+            try {
+                val resp = postJson(
+                    "/api/auth/verify-email",
+                    JSONObject().put("token", token.trim()), authed = false,
+                )
+                if (resp.isSuccessful) {
+                    prefs.emailVerified = true
+                    Result.success(Unit)
+                } else {
+                    Result.failure(serverError(resp, "Verification failed"))
+                }
+            } catch (e: IOException) {
+                Result.failure(IOException("No internet connection."))
+            }
+        }
+
+    /** Returns the account's verified flag after the request. A dev token
+     *  (non-production server only) is returned via [onDevToken] so the UI
+     *  can prefill it while testing without SMTP. */
+    suspend fun resendVerification(
+        onDevToken: (String) -> Unit = {},
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        if (!hasServer) return@withContext Result.failure(noServer("Email verification"))
+        if (!prefs.isSignedIn) {
+            return@withContext Result.failure(IOException("Sign in first."))
+        }
+        try {
+            val resp = postJson(
+                "/api/auth/resend-verification", JSONObject(), authed = true,
+            )
+            if (!resp.isSuccessful) {
+                return@withContext Result.failure(
+                    serverError(resp, "Could not resend the verification code"))
+            }
+            val j = JSONObject(resp.text)
+            val verified = j.optBoolean("email_verified")
+            prefs.emailVerified = verified
+            j.optString("dev_email_verification_token").ifEmpty { null }
+                ?.let(onDevToken)
+            Result.success(verified)
+        } catch (e: IOException) {
+            Result.failure(IOException("No internet connection."))
+        }
+    }
+
+    /** Other devices are signed out server-side; this device's session is
+     *  kept via the X-Session-Id header authedBuilder already sends. */
+    suspend fun changePassword(
+        currentPassword: String, newPassword: String,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!hasServer) return@withContext Result.failure(noServer("Changing your password"))
+        if (!prefs.isSignedIn) {
+            return@withContext Result.failure(IOException("Sign in first."))
+        }
+        try {
+            val resp = postJson(
+                "/api/auth/change-password",
+                JSONObject().put("current_password", currentPassword)
+                    .put("new_password", newPassword),
+                authed = true,
+            )
+            if (resp.isSuccessful) Result.success(Unit)
+            else Result.failure(serverError(resp, "Could not change password"))
+        } catch (e: IOException) {
+            Result.failure(IOException("No internet connection."))
+        }
+    }
+
+    /** Deletes the account server-side, then wipes the local session.
+     *  Downloaded files/history on this phone are NOT touched. */
+    suspend fun deleteAccount(password: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (!hasServer) return@withContext Result.failure(noServer("Deleting your account"))
+            if (!prefs.isSignedIn) {
+                return@withContext Result.failure(IOException("Sign in first."))
+            }
+            try {
+                val text = JSONObject().put("password", password).toString()
+                val resp = executeWithRefresh { token ->
+                    authedBuilder("${base()}/api/me", token)
+                        .delete(text.toRequestBody("application/json".toMediaType()))
+                        .build()
+                }
+                if (resp.isSuccessful) {
+                    prefs.signOut()
+                    Result.success(Unit)
+                } else {
+                    Result.failure(serverError(resp, "Could not delete account"))
+                }
+            } catch (e: IOException) {
+                Result.failure(IOException("No internet connection."))
+            }
+        }
+
+    /** GET /api/me; refreshes the stored email + verified flag.
+     *  Null in demo mode / signed out / on any failure. */
+    suspend fun fetchMe(): MeInfo? = fetchMeInternal(requireSignedIn = true)
+
+    private suspend fun fetchMeInternal(
+        requireSignedIn: Boolean,
+    ): MeInfo? = withContext(Dispatchers.IO) {
+        if (!hasServer || (requireSignedIn && !prefs.isSignedIn)) {
+            return@withContext null
+        }
+        try {
+            val resp = executeWithRefresh { token ->
+                authedBuilder("${base()}/api/me", token).get().build()
+            }
+            if (!resp.isSuccessful) return@withContext null
+            val j = JSONObject(resp.text)
+            val me = MeInfo(
+                email = j.optString("email"),
+                emailVerified = j.optBoolean("email_verified"),
+            )
+            if (me.email.isNotEmpty()) prefs.userEmail = me.email
+            prefs.emailVerified = me.emailVerified
+            me
+        } catch (e: IOException) {
+            null
+        }
+    }
+
+    // -- search (YouTube only, via the server) ----------------------------
+
+    suspend fun search(query: String, limit: Int = 20): Result<List<SearchItem>> =
+        withContext(Dispatchers.IO) {
+            if (!hasServer) {
+                return@withContext Result.failure(
+                    IOException("Search needs the Linkora server. Set it in Settings → Server."))
+            }
+            try {
+                val resp = postJson(
+                    "/api/search",
+                    JSONObject().put("query", query.trim())
+                        .put("limit", limit.coerceIn(1, 20)),
+                    authed = true,
+                )
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(
+                        serverError(resp, "Search failed"))
+                }
+                val items = mutableListOf<SearchItem>()
+                val arr = JSONObject(resp.text).optJSONArray("items")
+                if (arr != null) for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val itemUrl = o.optString("url")
+                    if (itemUrl.isEmpty()) continue
+                    items += SearchItem(
+                        title = o.optString("title", "Untitled"),
+                        url = itemUrl,
+                        durationSec = o.optLong("duration_seconds", 0),
+                        thumbnailUrl = o.optString("thumbnail").ifBlank { null }
+                        ?: youtubeThumbnailUrl(itemUrl),
+                        uploader = o.optString("uploader"),
+                    )
+                }
+                Result.success(items)
+            } catch (e: IOException) {
+                Result.failure(IOException("No internet connection."))
+            }
+        }
+
+    // -- Google sign-in ----------------------------------------------------
+
+    /**
+     * Exchange a Google ID token for a Linkora session. The token itself
+     * is obtained by the Credential Manager flow, which is only wired up
+     * when BuildConfig.GOOGLE_CLIENT_ID is configured (see README) — this
+     * method is ready for it. Returns the account email (fetched from
+     * /api/me, since the token response carries no email).
+     */
+    suspend fun googleLogin(idToken: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            if (!hasServer) return@withContext Result.failure(noServer("Google sign-in"))
+            try {
+                val resp = postJson(
+                    "/api/auth/google",
+                    JSONObject().put("id_token", idToken)
+                        .put("device_name", deviceName()),
+                    authed = false,
+                )
+                if (resp.code == 501) {
+                    return@withContext Result.failure(IOException(
+                        "Google sign-in is not configured on the server yet."))
+                }
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(
+                        serverError(resp, "Google sign-in failed"))
+                }
+                val j = JSONObject(resp.text)
+                prefs.accessToken = j.optString("access_token").ifEmpty { null }
+                prefs.refreshToken = j.optString("refresh_token").ifEmpty { null }
+                prefs.sessionId = j.optString("session_id").ifEmpty { null }
+                if (j.has("email_verified")) {
+                    prefs.emailVerified = j.optBoolean("email_verified")
+                }
+                // isSignedIn needs an email; fetch it before reporting success.
+                val me = fetchMeInternal(requireSignedIn = false)
+                if (me == null || me.email.isEmpty()) {
+                    prefs.signOut()
+                    return@withContext Result.failure(
+                        IOException("Google sign-in failed. Try again."))
+                }
+                Result.success(me.email)
+            } catch (e: IOException) {
+                Result.failure(IOException("No internet connection."))
+            }
+        }
+
+    // -- push tokens (registration only; no FCM in the app yet) -----------
+
+    suspend fun registerPushToken(token: String): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!hasServer || !prefs.isSignedIn || token.isEmpty()) {
+                return@withContext false
+            }
+            try {
+                postJson(
+                    "/api/me/push-token",
+                    JSONObject().put("token", token).put("platform", "android"),
+                    authed = true,
+                ).isSuccessful
+            } catch (e: IOException) {
+                false
+            }
+        }
+
+    suspend fun unregisterPushToken(token: String): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!hasServer || !prefs.isSignedIn || token.isEmpty()) {
+                return@withContext false
+            }
+            try {
+                val text = JSONObject().put("token", token).toString()
+                executeWithRefresh { access ->
+                    authedBuilder("${base()}/api/me/push-token", access)
+                        .delete(text.toRequestBody("application/json".toMediaType()))
+                        .build()
+                }.isSuccessful
+            } catch (e: IOException) {
+                false
+            }
+        }
+
+    // -- crash reports ------------------------------------------------------
+
+    /** Upload one stored crash report. False = keep it for a later launch
+     *  (demo mode / offline / server error). Never throws. */
+    suspend fun uploadCrashReport(
+        appVersion: String,
+        androidVersion: String,
+        deviceModel: String,
+        stackTrace: String,
+        message: String?,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!hasServer) return@withContext false
+        try {
+            val body = JSONObject()
+                .put("app_version", appVersion.take(64).ifEmpty { "unknown" })
+                .put("android_version", androidVersion.take(64))
+                .put("device_model", deviceModel.take(128))
+                .put("stack_trace", stackTrace.take(16_384).ifEmpty { "unknown" })
+            if (!message.isNullOrEmpty()) body.put("message", message.take(1024))
+            postJson("/api/crash-reports", body, authed = true).isSuccessful
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     private fun demoResolve(url: String, platform: Platform): ResolvedMedia {
         val (title, author, dur) = when (platform) {
             Platform.INSTAGRAM -> Triple("Morning pour-over ritual at 7am", "@kissa.kyoto", 42L)
@@ -409,7 +829,7 @@ class Api(private val prefs: Prefs) {
         }
         return ResolvedMedia(
             url = url, platform = platform, title = title, author = author,
-            durationSec = dur, thumbnailUrl = null,
+            durationSec = dur, thumbnailUrl = youtubeThumbnailUrl(url),
             formats = listOf(
                 FormatOption("v2160", MediaKind.VIDEO, "4K Ultra HD", "2160p · 60fps · HDR", 318_000_000, "mp4"),
                 FormatOption("v1080", MediaKind.VIDEO, "Full HD", "1080p · 60fps · Recommended", 142_000_000, "mp4", true),
