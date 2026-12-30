@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -64,14 +63,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.linkora.data.DownloadItem
 import app.linkora.data.DownloadState
 import app.linkora.data.MediaKind
-import app.linkora.data.Platform
-import app.linkora.data.formatBytes
 import app.linkora.data.youtubeThumbnailUrl
 import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.MonoFont
@@ -117,9 +115,10 @@ fun LibraryScreen(
 
     val done = items.filter { it.state == DownloadState.DONE }
     val totalOnDevice = done.sumOf { it.totalBytes }
+    // D04 chip order first; Favorites + remaining platforms follow.
     val filters = listOf(
-        "All", "Favorites", "Video", "Audio",
-        "YouTube", "Instagram", "Facebook", "X", "Reddit",
+        "All", "Video", "Audio", "YouTube", "Instagram",
+        "Favorites", "Facebook", "X", "Reddit",
     )
     // Memoized so progress/speed ticks don't re-filter and re-sort the list.
     val visible = remember(items, filter, query) {
@@ -222,7 +221,8 @@ fun LibraryScreen(
                         Text("Library", color = c.ink, fontSize = 30.sp,
                             fontWeight = FontWeight.ExtraBold)
                         Text(
-                            "${done.size} saved items · ${formatBytes(totalOnDevice)} on device",
+                            "${done.size} saved items · " +
+                                "${if (totalOnDevice > 0) figmaBytes(totalOnDevice) else "0 MB"} on device",
                             color = c.secondaryInk, fontSize = 13.sp,
                             fontFamily = MonoFont,
                         )
@@ -240,6 +240,7 @@ fun LibraryScreen(
                     }
                 }
             }
+            if (items.isNotEmpty()) {
             Spacer(Modifier.height(14.dp))
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.surface)
@@ -327,6 +328,7 @@ fun LibraryScreen(
                     }
                 }
             }
+            }
         }
 
         if (items.isEmpty()) {
@@ -353,6 +355,7 @@ fun LibraryScreen(
                             "Nothing in your saved history matched \"$query\". " +
                                 "Check the spelling or clear filters.",
                         color = c.secondaryInk, fontSize = 13.5.sp,
+                        textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(16.dp))
                     Box(
@@ -381,11 +384,43 @@ fun LibraryScreen(
             }.timeInMillis
             val savedToday = saved.filter { it.createdAt >= startOfToday }
             val savedEarlier = saved.filter { it.createdAt < startOfToday }
-            val grouped = sort == LibrarySort.NEWEST && filter != "Favorites" &&
-                savedToday.isNotEmpty() && savedEarlier.isNotEmpty()
+            // D04: "Saved today" then "Earlier" in newest-first order.
+            val grouped = sort == LibrarySort.NEWEST && filter != "Favorites"
             if (grouped) {
-                item { SectionTitle("Saved today") }
-                items(savedToday, key = { it.id }) { item ->
+                if (savedToday.isNotEmpty()) {
+                    item { SectionTitle("Saved today") }
+                    items(savedToday, key = { it.id }) { item ->
+                        SavedRow(item, selecting, selectedIds,
+                            onToggleSelect = { toggleSelected(item.id) },
+                            onLongSelect = {
+                                selecting = true; selectedIds = setOf(item.id)
+                            },
+                            onPlay = { onPlay(item) },
+                            onToggleFavorite = { onToggleFavorite(item) },
+                            onOptions = { optionsFor = item })
+                    }
+                }
+                if (savedEarlier.isNotEmpty()) {
+                    item { SectionTitle("Earlier") }
+                    items(savedEarlier, key = { it.id }) { item ->
+                        SavedRow(item, selecting, selectedIds,
+                            onToggleSelect = { toggleSelected(item.id) },
+                            onLongSelect = {
+                                selecting = true; selectedIds = setOf(item.id)
+                            },
+                            onPlay = { onPlay(item) },
+                            onToggleFavorite = { onToggleFavorite(item) },
+                            onOptions = { optionsFor = item })
+                    }
+                }
+            } else {
+                item {
+                    SectionTitle(
+                        if (filter == "Favorites") "Favorites"
+                        else "Saved on this phone"
+                    )
+                }
+                items(saved, key = { it.id }) { item ->
                     SavedRow(item, selecting, selectedIds,
                         onToggleSelect = { toggleSelected(item.id) },
                         onLongSelect = {
@@ -394,50 +429,6 @@ fun LibraryScreen(
                         onPlay = { onPlay(item) },
                         onToggleFavorite = { onToggleFavorite(item) },
                         onOptions = { optionsFor = item })
-                }
-                item { SectionTitle("Earlier") }
-            } else {
-                item {
-                    SectionTitle(
-                        when {
-                            filter == "Favorites" -> "Favorites"
-                            savedToday.size == saved.size -> "Saved today"
-                            else -> "Saved on this phone"
-                        }
-                    )
-                }
-            }
-            items(if (grouped) savedEarlier else saved, key = { it.id }) { item ->
-                DownloadRow(
-                    item,
-                    onClick = {
-                        if (selecting) toggleSelected(item.id) else onPlay(item)
-                    },
-                    onLongClick = {
-                        if (!selecting) {
-                            selecting = true
-                            selectedIds = setOf(item.id)
-                        }
-                    },
-                    selected = if (selecting) item.id in selectedIds else null,
-                ) {
-                    if (!selecting) {
-                        Icon(
-                            if (item.favorite) Icons.Filled.Favorite
-                            else Icons.Filled.FavoriteBorder,
-                            if (item.favorite) "Remove from favorites"
-                            else "Add to favorites",
-                            tint = if (item.favorite) c.accent else c.mutedInk,
-                            modifier = Modifier.size(23.dp)
-                                .clickable { onToggleFavorite(item) }
-                                .padding(2.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Icon(Icons.Filled.MoreVert, "Options", tint = c.secondaryInk,
-                            modifier = Modifier.size(23.dp)
-                                .clickable { optionsFor = item }
-                                .padding(2.dp))
-                    }
                 }
             }
         }
@@ -470,13 +461,22 @@ fun LibraryScreen(
         DownloadingSheet(
             item = live,
             queue = items.filter {
-                it.state == DownloadState.QUEUED || it.state == DownloadState.PAUSED
+                it.id != live.id &&
+                    (it.state == DownloadState.QUEUED ||
+                        it.state == DownloadState.PAUSED)
             },
             speed = speeds[live.id] ?: 0,
             onDismiss = { downloadingFor = null },
             onPause = { onPause(live.id) },
             onResume = { onResume(live.id) },
             onCancel = { downloadingFor = null; onCancel(live.id) },
+            onClearQueue = {
+                items.filter {
+                    it.id != live.id &&
+                        (it.state == DownloadState.QUEUED ||
+                            it.state == DownloadState.PAUSED)
+                }.forEach { onCancel(it.id) }
+            },
         )
     }
     if (confirmDeleteSelected) {
@@ -490,7 +490,7 @@ fun LibraryScreen(
                 Column {
                     Text(
                         "Choose how to delete the selected $count $noun " +
-                            "(${formatBytes(selectedItems.sumOf { it.totalBytes })}):"
+                            "(${figmaBytes(selectedItems.sumOf { it.totalBytes })}):"
                     )
                     Spacer(Modifier.height(14.dp))
                     DeleteChoiceRow(
@@ -545,7 +545,7 @@ private fun EmptyLibrary(onPasteLink: () -> Unit) {
         Text(
             "Copy any link from YouTube, Instagram, Facebook, X, or Reddit " +
                 "to save video or audio offline.",
-            color = c.secondaryInk, fontSize = 14.sp,
+            color = c.secondaryInk, fontSize = 14.sp, textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(20.dp))
         Box(
@@ -572,15 +572,21 @@ private fun ActiveDownloadCard(
             Column(Modifier.weight(1f)) {
                 Text(item.title, color = c.ink, fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    "${item.platform.label} · ${item.formatLabel} · " +
+                Row {
+                    Text(
+                        "${item.platform.label} · ${displayFormat(item)} · ",
+                        color = c.secondaryInk, fontSize = 12.5.sp,
+                    )
+                    Text(
                         when (item.state) {
                             DownloadState.DOWNLOADING -> "Saving"
                             DownloadState.PAUSED -> "Paused"
                             else -> "Waiting in queue"
                         },
-                    color = c.accent, fontSize = 12.5.sp,
-                )
+                        color = c.accent, fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
             Box(
                 Modifier.size(44.dp).clip(RoundedCornerShape(13.dp)).background(c.raised)
@@ -605,14 +611,14 @@ private fun ActiveDownloadCard(
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
-                "${formatBytes(item.downloadedBytes)} / ${formatBytes(item.totalBytes)}" +
-                    "  (${(item.progress * 100).toInt()}%)",
+                "${figmaBytes(item.downloadedBytes)} / ${figmaBytes(item.totalBytes)}" +
+                    " (${(item.progress * 100).toInt()}%)",
                 color = c.secondaryInk, fontSize = 12.5.sp, fontFamily = MonoFont,
             )
             if (speed > 0) {
                 val remaining = if (item.totalBytes > item.downloadedBytes)
                     (item.totalBytes - item.downloadedBytes) / speed else 0
-                Text("${formatBytes(speed)}/s · ${remaining}s left",
+                Text("${figmaBytes(speed)}/s · ${remaining}s left",
                     color = c.secondaryInk, fontSize = 12.5.sp,
                     fontFamily = MonoFont)
             }
@@ -630,6 +636,7 @@ private fun DownloadingSheet(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit,
+    onClearQueue: () -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
     ModalBottomSheet(
@@ -672,23 +679,23 @@ private fun DownloadingSheet(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("${(item.progress * 100).toInt()}%", color = c.ink,
                         fontSize = 42.sp, fontWeight = FontWeight.ExtraBold)
-                    if (speed > 0) Text("${formatBytes(speed)}/s", color = c.accent,
+                    if (speed > 0) Text("${figmaBytes(speed)}/s", color = c.accent,
                         fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
             }
             Spacer(Modifier.height(20.dp))
             Text(item.title, color = c.ink, fontWeight = FontWeight.Bold, fontSize = 17.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${item.platform.label} · ${item.formatLabel}",
+            Text("${item.platform.label} · ${displayFormat(item)}",
                 color = c.secondaryInk, fontSize = 13.sp)
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatBox(Modifier.weight(1f), formatBytes(item.downloadedBytes), "Downloaded")
-                StatBox(Modifier.weight(1f), formatBytes(item.totalBytes), "Total size")
+                StatBox(Modifier.weight(1f), figmaBytes(item.downloadedBytes), "Downloaded")
+                StatBox(Modifier.weight(1f), figmaBytes(item.totalBytes), "Total size")
                 StatBox(
                     Modifier.weight(1f),
                     if (speed > 0 && item.totalBytes > item.downloadedBytes)
-                        "${(item.totalBytes - item.downloadedBytes) / speed}s" else "—",
+                        "${(item.totalBytes - item.downloadedBytes) / speed}s left" else "—",
                     "Remaining",
                 )
             }
@@ -718,7 +725,7 @@ private fun DownloadingSheet(
             }
             if (queue.isNotEmpty()) {
                 Spacer(Modifier.height(22.dp))
-                SectionTitle("Up next in queue")
+                SectionTitle("Up next in queue", "Clear all", c.accent) { onClearQueue() }
                 queue.take(6).forEach { q ->
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 5.dp)
@@ -730,7 +737,7 @@ private fun DownloadingSheet(
                             Text(q.title, color = c.ink, fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.5.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
-                            Text("${q.platform.label} · ${q.formatLabel} · ${formatBytes(q.totalBytes)}",
+                            Text("${q.platform.label} · ${displayFormat(q)} · ${figmaBytes(q.totalBytes)}",
                                 color = c.secondaryInk, fontSize = 12.sp)
                         }
                         Text(
@@ -790,7 +797,7 @@ fun FileOptionsSheet(
                     Text(item.title, color = c.ink, fontWeight = FontWeight.Bold,
                         fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        "${item.platform.label} · ${item.formatLabel} · ${formatBytes(item.totalBytes)}",
+                        "${item.platform.label} · ${displayFormat(item)} · ${figmaBytes(item.totalBytes)}",
                         color = c.secondaryInk, fontSize = 12.5.sp,
                     )
                 }
@@ -801,15 +808,17 @@ fun FileOptionsSheet(
             OptionRow(Icons.Filled.PlayArrow,
                 if (item.kind == MediaKind.AUDIO) "Play audio" else "Play video",
                 "Open in Linkora Studio Player") { onPlay() }
+            OptionRow(Icons.Filled.Share, "Share file",
+                "AirDrop, WhatsApp, Telegram, Files") { onShare() }
             OptionRow(Icons.Filled.OpenInNew, "Open with",
                 if (item.kind == MediaKind.AUDIO)
                     "Play in another music player on this phone"
                 else "Play in another video player on this phone") { onOpenWith() }
-            OptionRow(Icons.Filled.Share, "Share file", "WhatsApp, Telegram, Files") { onShare() }
             OptionRow(
                 if (item.favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                 if (item.favorite) "Remove from favorites" else "Add to favorites",
                 "Find it fast with the Favorites filter",
+                iconTint = if (item.favorite) c.accent else null,
             ) { onToggleFavorite() }
             OptionRow(Icons.Filled.Edit, "Rename file", "Edit title stored on device") {
                 showRename = true
@@ -826,7 +835,7 @@ fun FileOptionsSheet(
                 Column {
                     Text("Delete file", color = c.accent, fontWeight = FontWeight.Bold,
                         fontSize = 15.5.sp)
-                    Text("From this app only, or from the device", color = c.secondaryInk,
+                    Text("Remove permanently from storage", color = c.secondaryInk,
                         fontSize = 12.5.sp)
                 }
             }
@@ -856,12 +865,16 @@ fun FileOptionsSheet(
         AlertDialog(
             onDismissRequest = { showDelete = false },
             title = {
-                Text(if (item.kind == MediaKind.AUDIO) "Delete audio?"
-                     else "Delete video?")
+                Text(if (item.kind == MediaKind.AUDIO) "Delete audio file?"
+                     else "Delete video file?")
             },
             text = {
                 Column {
-                    Text("${item.title} (${formatBytes(item.totalBytes)})")
+                    Text(
+                        "${item.title} (${figmaBytes(item.totalBytes)}) will be " +
+                            "removed from Linkora. Choose whether it is also " +
+                            "permanently removed from device storage."
+                    )
                     Spacer(Modifier.height(14.dp))
                     DeleteChoiceRow(
                         "Delete from this app",
@@ -913,7 +926,8 @@ private fun DeleteChoiceRow(
 @Composable
 private fun OptionRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String, subtitle: String, onClick: () -> Unit,
+    title: String, subtitle: String,
+    iconTint: Color? = null, onClick: () -> Unit,
 ) {
     val c = LocalLinkoraColors.current
     Row(
@@ -923,7 +937,7 @@ private fun OptionRow(
             .padding(horizontal = 16.dp, vertical = 15.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = c.ink)
+        Icon(icon, null, tint = iconTint ?: c.ink)
         Spacer(Modifier.width(14.dp))
         Column {
             Text(title, color = c.ink, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
