@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -97,6 +98,11 @@ fun HomeScreen(
     onOpenProfile: () -> Unit,
     onToggleTheme: () -> Unit,
     onPlayItem: (DownloadItem) -> Unit,
+    onShareItem: (DownloadItem) -> Unit = {},
+    onOpenWithItem: (DownloadItem) -> Unit = {},
+    onDeleteItem: (DownloadItem, Boolean) -> Unit = { _, _ -> },
+    onRenameItem: (Long, String) -> Unit = { _, _ -> },
+    onToggleFavoriteItem: (DownloadItem) -> Unit = {},
     hasServer: Boolean = false,
     onSearch: suspend (String) -> Result<List<SearchItem>> = {
         Result.failure(IllegalStateException("Search needs the Linkora server."))
@@ -108,6 +114,7 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     var sheetFor by remember { mutableStateOf<ResolvedMedia?>(null) }
     var playlistSheet by remember { mutableStateOf<PlaylistInfo?>(null) }
+    var optionsFor by remember { mutableStateOf<DownloadItem?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<SearchItem>?>(null) }
@@ -337,12 +344,33 @@ fun HomeScreen(
         if (recent.isNotEmpty()) {
             item { SectionTitle("Recent saves", "See all") { onOpenLibrary() } }
             items(recent.take(5), key = { it.id }) { item ->
-                DownloadRow(item, onClick = { onPlayItem(item) })
+                DownloadRow(item, onClick = { onPlayItem(item) }) {
+                    Icon(Icons.Filled.MoreVert, "Options", tint = c.secondaryInk,
+                        modifier = Modifier.size(23.dp)
+                            .clickable { optionsFor = item }
+                            .padding(2.dp))
+                }
             }
         }
         item { Spacer(Modifier.height(16.dp)) }
     }
 
+    optionsFor?.let { item ->
+        FileOptionsSheet(
+            item = item,
+            onDismiss = { optionsFor = null },
+            onPlay = { optionsFor = null; onPlayItem(item) },
+            onShare = { optionsFor = null; onShareItem(item) },
+            onOpenWith = { optionsFor = null; onOpenWithItem(item) },
+            onRename = { name -> onRenameItem(item.id, name) },
+            onDelete = { deleteFile ->
+                optionsFor = null; onDeleteItem(item, deleteFile)
+            },
+            onToggleFavorite = {
+                optionsFor = null; onToggleFavoriteItem(item)
+            },
+        )
+    }
     sheetFor?.let { media ->
         FormatSheet(
             media = media,
