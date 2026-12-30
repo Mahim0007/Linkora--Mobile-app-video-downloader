@@ -65,10 +65,17 @@ class JobManager:
             self._cleanup_task = asyncio.create_task(self._cleanup_loop())
 
     async def stop(self) -> None:
+        # Cancel AND await: returning while job tasks still run lets them
+        # outlive the event loop, leaking subprocess transports
+        # ("Event loop is closed" from BaseSubprocessTransport.__del__).
+        tasks = list(self._tasks)
         if self._cleanup_task:
-            self._cleanup_task.cancel()
-        for task in list(self._tasks):
+            tasks.append(self._cleanup_task)
+            self._cleanup_task = None
+        for task in tasks:
             task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     # -- creation ----------------------------------------------------------
     def create(
@@ -143,6 +150,12 @@ class JobManager:
                 job.filename = f"linkora-{job.id[:8]}{file_path.suffix}"
                 job.progress = 100.0
                 job.status = "ready"
+            except asyncio.CancelledError:
+                job.status = "failed"
+                job.error = "Download cancelled."
+                shutil.rmtree(output_dir, ignore_errors=True)
+                self._by_dedupe.pop(job.dedupe_key, None)
+                raise
             except Exception as exc:  # worker must never crash the process
                 job.status = "failed"
                 # Only curated ResolveError messages reach clients; anything
