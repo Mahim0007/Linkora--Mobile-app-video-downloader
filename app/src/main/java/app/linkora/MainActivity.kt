@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
@@ -98,11 +100,16 @@ class MainActivity : ComponentActivity() {
         }
         val app = application as LinkoraApp
         setContent {
+            // Keep every screen inside the safe area: headers/back
+            // buttons must never slide under the status bar (clock,
+            // battery) or the gesture bar on any Android phone.
+            Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             LinkoraRoot(
                 app, sharedLink, openLibrary,
                 onSharedConsumed = { sharedLink = null },
                 onLibraryOpened = { openLibrary = false },
             )
+            }
         }
     }
 
@@ -284,6 +291,13 @@ private fun LinkoraRoot(
                     app.api.resetPassword(token, password)
                 },
                 googleClientId = BuildConfig.GOOGLE_CLIENT_ID,
+                onGoogleLogin = { app.api.googleLogin(it) },
+                onGoogleSignedIn = { mail ->
+                    email = mail
+                    authError = null
+                    screen = Screen.MAIN
+                    Toast.makeText(context, "Welcome to Linkora", Toast.LENGTH_SHORT).show()
+                },
                 onAuth = { create, mail, password ->
                     authBusy = true; authError = null
                     scope.launch {
