@@ -57,10 +57,24 @@ async def _run(args: list[str], timeout: int) -> tuple[int, bytes, bytes]:
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
-        _kill_group(process)
-        await process.wait()  # reap transport; else "Event loop is closed" leaks
+        await _reap(process)
         raise ResolveError("Timed out while contacting the platform.") from None
+    except asyncio.CancelledError:
+        await _reap(process)  # kill+reap or the transport leaks past loop close
+        raise
     return process.returncode or 0, stdout, stderr
+
+
+async def _reap(process: asyncio.subprocess.Process) -> None:
+    """Kill the process group and wait for exit, even while cancelling.
+
+    Shielded so the wait completes after CancelledError was delivered;
+    an unreaped subprocess transport raises "Event loop is closed"
+    from __del__ once the loop shuts down.
+    """
+    if process.returncode is None:
+        _kill_group(process)
+    await asyncio.shield(process.wait())
 
 
 def _kill_group(process: asyncio.subprocess.Process) -> None:
@@ -391,9 +405,11 @@ async def download(
                     await on_progress(min(99.0, float(match.group(1))))
         await process.wait()
     except TimeoutError:
-        _kill_group(process)
-        await process.wait()
+        await _reap(process)
         raise ResolveError("Download timed out.") from None
+    except asyncio.CancelledError:
+        await _reap(process)
+        raise
 
     if process.returncode != 0:
         raise ResolveError("Download failed. The content may be unavailable.")
