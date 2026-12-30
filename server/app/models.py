@@ -35,3 +35,55 @@ class LoginRequest(_Strict):
 
 class RefreshRequest(_Strict):
     refresh_token: str = Field(min_length=10, max_length=512)
+
+
+class ForgotPasswordRequest(_Strict):
+    # Deliberately loose: the route always answers generically, so a
+    # malformed address must not produce a distinguishable error.
+    email: str = Field(min_length=1, max_length=254)
+
+
+class ResetPasswordRequest(_Strict):
+    token: str = Field(min_length=10, max_length=512)
+    new_password: str = Field(min_length=1, max_length=256)
+
+
+class VerifyEmailRequest(_Strict):
+    token: str = Field(min_length=10, max_length=512)
+
+
+class ChangePasswordRequest(_Strict):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=1, max_length=256)
+
+
+class DeleteAccountRequest(_Strict):
+    password: str = Field(min_length=1, max_length=256)
+
+
+class GoogleLoginRequest(_Strict):
+    id_token: str = Field(min_length=10, max_length=8192)
+    device_name: str | None = Field(default=None, max_length=128)
+
+
+class CrashReportRequest(_Strict):
+    app_version: str = Field(min_length=1, max_length=64)
+    android_version: str | None = Field(default=None, max_length=64)
+    device_model: str | None = Field(default=None, max_length=128)
+    # 16 KB cap (chars); the global request-size limit also applies.
+    stack_trace: str = Field(min_length=1, max_length=16384)
+    message: str | None = Field(default=None, max_length=1024)
+
+
+class SearchRequest(_Strict):
+    query: str = Field(min_length=1, max_length=200)
+    limit: int = Field(default=10, ge=1, le=20)
+
+
+class PushTokenRequest(_Strict):
+    token: str = Field(min_length=10, max_length=1024)
+    platform: str = Field(pattern="^(android|ios|web)$")
+
+
+class PushTokenDeleteRequest(_Strict):
+    token: str = Field(min_length=10, max_length=1024)

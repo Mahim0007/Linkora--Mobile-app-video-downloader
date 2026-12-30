@@ -14,17 +14,34 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
-from . import ytdlp_service
+from . import emailer, google_auth, ytdlp_service
+from .admin_page import ADMIN_HTML
 from .cache import TTLCache
 from .config import Settings
 from .db import Database
 from .jobs import JobManager, QueueFull
-from .models import JobRequest, LoginRequest, RefreshRequest, RegisterRequest, ResolveRequest
+from .models import (
+    ChangePasswordRequest,
+    CrashReportRequest,
+    DeleteAccountRequest,
+    ForgotPasswordRequest,
+    GoogleLoginRequest,
+    JobRequest,
+    LoginRequest,
+    PushTokenDeleteRequest,
+    PushTokenRequest,
+    RefreshRequest,
+    RegisterRequest,
+    ResetPasswordRequest,
+    ResolveRequest,
+    SearchRequest,
+    VerifyEmailRequest,
+)
 from .ratelimit import LoginGuard, TokenBucketLimiter
 from .security import (
     DUMMY_PASSWORD_HASH,
@@ -99,15 +116,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.db = db
     app.state.cache = cache
     app.state.jobs = job_manager
-    # Injectable for tests; defaults to the real yt-dlp resolver.
+    # Injectable for tests; defaults to the real implementations.
     app.state.resolver = ytdlp_service.resolve
+    app.state.searcher = ytdlp_service.search
+    app.state.google_verifier = google_auth.verify_google_id_token
+    app.state.send_password_reset_email = emailer.send_password_reset_email
+    app.state.send_verification_email = emailer.send_verification_email
 
     if settings.cors_origins:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=settings.cors_origins,  # explicit list, never "*"
             allow_methods=["GET", "POST", "DELETE"],
-            allow_headers=["Authorization", "Content-Type", "X-Device-Id", "X-Session-Id"],
+            allow_headers=["Authorization", "Content-Type", "X-Device-Id",
+                           "X-Session-Id", "X-Admin-Token"],
             max_age=600,
         )
 
@@ -198,13 +220,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         limit = settings.user_resolve_per_min if user_id else settings.guest_resolve_per_min
         enforce_limit(f"resolve:{actor}", limit, 60)
         url, platform = await validated(payload.url)
-
-        cache_key = f"resolve:{sha256_hex(url)}"
+        # Playlist listing cap: 50 items signed-in, 20 for guests. The cap
+        # is part of the cache key so a guest never receives a user-tier
+        # cached playlist (and vice versa).
+        playlist_limit = 50 if user_id else 20
+        cache_key = f"resolve:{playlist_limit}:{sha256_hex(url)}"
         cached = cache.get(cache_key)
         if cached is not None:
             return {**cached, "cached": True}
         try:
-            result = await app.state.resolver(url, platform, settings.resolve_timeout)
+            result = await app.state.resolver(
+                url, platform, settings.resolve_timeout,
+                playlist_limit=playlist_limit,
+            )
+        except ytdlp_service.ResolveError as exc:
+            raise HTTPException(422, str(exc)) from None
+        cache.set(cache_key, result)
+        return {**result, "cached": False}
+
+    @app.post("/api/search")
+    async def search(payload: SearchRequest, request: Request):
+        actor, user_id = actor_key(request)
+        limit = settings.user_search_per_min if user_id else settings.guest_search_per_min
+        enforce_limit(f"search:{actor}", limit, 60)
+        query = " ".join(payload.query.split())
+        if not query or any(ord(ch) < 32 for ch in query):
+            raise HTTPException(422, "Enter a search query.")
+        cache_key = f"search:{payload.limit}:{sha256_hex(query.lower())}"
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return {**cached, "cached": True}
+        try:
+            result = await app.state.searcher(
+                query, payload.limit, settings.resolve_timeout
+            )
         except ytdlp_service.ResolveError as exc:
             raise HTTPException(422, str(exc)) from None
         cache.set(cache_key, result)
@@ -305,7 +354,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     def _issue_tokens(user_id: int, request: Request,
-                      device_name: str | None = None) -> dict:
+                      device_name: str | None = None,
+                      email_verified: bool | None = None) -> dict:
         refresh = secrets.token_urlsafe(48)
         family_id = Database.new_family_id()
         db.store_refresh_token(
@@ -314,7 +364,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ip=_client_ip(request, settings),
             user_agent=_user_agent(request),
         )
-        return {
+        tokens = {
             "access_token": create_access_token(settings.secret_key, user_id, settings.access_token_ttl),
             "refresh_token": refresh,
             # Lets the app mark "this device" in its session list.
@@ -322,6 +372,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "token_type": "bearer",
             "expires_in": settings.access_token_ttl,
         }
+        if email_verified is not None:
+            tokens["email_verified"] = bool(email_verified)
+        return tokens
+
+    def _is_production() -> bool:
+        return settings.env == "production"
+
+    async def _send_verification(user_id: int, email: str) -> str:
+        """Create a verification token and email it; return the raw token.
+
+        The raw token is only ever exposed to the caller in non-production
+        responses (dev_* fields); in production it travels by email only.
+        """
+        token = secrets.token_urlsafe(32)
+        await asyncio.to_thread(db.create_email_verification, user_id, token)
+        await asyncio.to_thread(
+            app.state.send_verification_email, settings, email, token
+        )
+        return token
 
     @app.post("/api/auth/register", status_code=201)
     async def register(payload: RegisterRequest, request: Request):
@@ -338,7 +407,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await asyncio.to_thread(
             _audit, user_id, email, "register", request, payload.device_name
         )
-        return _issue_tokens(user_id, request, payload.device_name)
+        # Email verification (does not block login; see /api/me).
+        verify_token = await _send_verification(user_id, email)
+        tokens = _issue_tokens(
+            user_id, request, payload.device_name, email_verified=False
+        )
+        if not _is_production():
+            tokens["dev_email_verification_token"] = verify_token
+        return tokens
 
     @app.post("/api/auth/login")
     async def login(payload: LoginRequest, request: Request):
@@ -365,7 +441,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             _audit, int(user["id"]), email, "login", request,
             payload.device_name,
         )
-        return _issue_tokens(int(user["id"]), request, payload.device_name)
+        return _issue_tokens(
+            int(user["id"]), request, payload.device_name,
+            email_verified=bool(user.get("email_verified")),
+        )
 
     @app.post("/api/auth/refresh")
     async def refresh(payload: RefreshRequest, request: Request):
@@ -405,13 +484,288 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         return {"status": "signed_out"}
 
+    # -- password reset / email verification / Google ----------------------
+    @app.post("/api/auth/forgot-password")
+    async def forgot_password(payload: ForgotPasswordRequest, request: Request):
+        ip = _client_ip(request, settings)
+        # Rate-limit per IP and per (IP + email) so neither mailbox
+        # flooding nor address probing is cheap. The email is hashed into
+        # the bucket key; it is never echoed back.
+        enforce_limit(f"forgot-ip:{ip}", 10, 3600)
+        enforce_limit(
+            f"forgot:{ip}:{sha256_hex(payload.email.strip().lower())[:32]}",
+            3, 3600,
+        )
+        # Always the same generic response: no user enumeration, even for
+        # malformed addresses.
+        response: dict = {
+            "status": "ok",
+            "message": "If an account exists for that email, a password "
+                       "reset code has been sent.",
+        }
+        if not _is_production():
+            response["dev_reset_token"] = None
+        try:
+            email = _normalize_email(payload.email)
+        except HTTPException:
+            return response
+        user = await asyncio.to_thread(db.get_user_by_email, email)
+        if user is None:
+            return response
+        token = secrets.token_urlsafe(32)
+        await asyncio.to_thread(
+            db.create_password_reset, int(user["id"]), token, 30 * 60
+        )
+        await asyncio.to_thread(
+            app.state.send_password_reset_email, settings, email, token
+        )
+        await asyncio.to_thread(
+            _audit, int(user["id"]), email, "password_reset_requested",
+            request, None,
+        )
+        if not _is_production():
+            # Testing only; never present in production.
+            response["dev_reset_token"] = token
+        return response
+
+    @app.post("/api/auth/reset-password")
+    async def reset_password(payload: ResetPasswordRequest, request: Request):
+        enforce_limit(f"reset:{_client_ip(request, settings)}", 10, 3600)
+        # Peek first so a weak-password rejection does not burn the token.
+        user = await asyncio.to_thread(db.peek_password_reset, payload.token)
+        if user is None:
+            raise HTTPException(
+                400, "This reset code is invalid or has expired."
+            )
+        problem = password_problem(payload.new_password, user["email"])
+        if problem:
+            raise HTTPException(422, problem)
+        user_id = await asyncio.to_thread(
+            db.consume_password_reset, payload.token
+        )
+        if user_id is None:
+            raise HTTPException(
+                400, "This reset code is invalid or has expired."
+            )
+        password_hash = await asyncio.to_thread(
+            hash_password, payload.new_password
+        )
+        await asyncio.to_thread(db.update_password, user_id, password_hash)
+        # A reset may mean the account was compromised: kill every session.
+        await asyncio.to_thread(db.revoke_all_sessions, user_id)
+        await asyncio.to_thread(
+            _audit, user_id, user["email"], "password_reset", request, None
+        )
+        return {"status": "password_reset"}
+
+    @app.post("/api/auth/verify-email")
+    async def verify_email(payload: VerifyEmailRequest, request: Request):
+        enforce_limit(f"verify:{_client_ip(request, settings)}", 20, 3600)
+        user_id = await asyncio.to_thread(
+            db.consume_email_verification, payload.token
+        )
+        if user_id is None:
+            raise HTTPException(
+                400, "This verification code is invalid or has expired."
+            )
+        await asyncio.to_thread(db.set_email_verified, user_id)
+        user = await asyncio.to_thread(db.get_user_by_id, user_id)
+        if user:
+            await asyncio.to_thread(
+                _audit, user_id, user["email"], "email_verified", request, None
+            )
+        return {"status": "verified", "email_verified": True}
+
+    @app.post("/api/auth/resend-verification")
+    async def resend_verification(request: Request):
+        user_id = require_user_id(request)
+        enforce_limit(f"resend-verify:{user_id}", 3, 3600)
+        user = await asyncio.to_thread(db.get_user_by_id, user_id)
+        if user is None:
+            raise HTTPException(401, "Sign in required.")
+        response: dict = {
+            "status": "ok",
+            "email_verified": bool(user.get("email_verified")),
+        }
+        if not user.get("email_verified"):
+            token = await _send_verification(user_id, user["email"])
+            if not _is_production():
+                response["dev_email_verification_token"] = token
+        return response
+
+    @app.post("/api/auth/google")
+    async def google_login(payload: GoogleLoginRequest, request: Request):
+        enforce_limit(f"google:{_client_ip(request, settings)}", 30, 3600)
+        if not settings.google_client_id:
+            raise HTTPException(501, "Google sign-in is not configured.")
+        try:
+            claims = await asyncio.to_thread(
+                app.state.google_verifier,
+                payload.id_token, settings.google_client_id,
+            )
+        except Exception:
+            raise HTTPException(401, "Google sign-in failed.") from None
+        email = _normalize_email(str(claims.get("email", "")))
+        google_sub = str(claims.get("sub", "")).strip()
+        if not google_sub or not claims.get("email_verified"):
+            raise HTTPException(401, "Google sign-in failed.")
+        user = await asyncio.to_thread(db.get_user_by_google_sub, google_sub)
+        if user is None:
+            user = await asyncio.to_thread(db.get_user_by_email, email)
+            if user is not None:
+                # Same verified email: link Google to the existing account.
+                await asyncio.to_thread(
+                    db.link_google_account, int(user["id"]), google_sub
+                )
+            else:
+                # Random unusable password: password login stays impossible
+                # until the user sets one via forgot-password.
+                unusable = await asyncio.to_thread(
+                    hash_password, secrets.token_urlsafe(48)
+                )
+                new_id = await asyncio.to_thread(
+                    db.create_user, email, unusable, True, google_sub
+                )
+                if new_id is None:  # raced with a register; re-read
+                    user = await asyncio.to_thread(db.get_user_by_email, email)
+                    if user is None:
+                        raise HTTPException(401, "Google sign-in failed.")
+                    await asyncio.to_thread(
+                        db.link_google_account, int(user["id"]), google_sub
+                    )
+                else:
+                    user = {"id": new_id, "email": email}
+        user_id = int(user["id"])
+        await asyncio.to_thread(
+            _audit, user_id, email, "google_login", request,
+            payload.device_name,
+        )
+        return _issue_tokens(
+            user_id, request, payload.device_name, email_verified=True
+        )
+
+    @app.post("/api/auth/change-password")
+    async def change_password(payload: ChangePasswordRequest, request: Request):
+        user_id = require_user_id(request)
+        enforce_limit(f"change-password:{user_id}", 10, 3600)
+        user = await asyncio.to_thread(db.get_user_auth_by_id, user_id)
+        if user is None:
+            raise HTTPException(401, "Sign in required.")
+        ok = await asyncio.to_thread(
+            verify_password, payload.current_password, user["password_hash"]
+        )
+        if not ok:
+            await asyncio.to_thread(
+                _audit, user_id, user["email"],
+                "password_change_failed", request, None,
+            )
+            raise HTTPException(401, "Current password is incorrect.")
+        problem = password_problem(payload.new_password, user["email"])
+        if problem:
+            raise HTTPException(422, problem)
+        if payload.new_password == payload.current_password:
+            raise HTTPException(
+                422, "New password must be different from the current one."
+            )
+        password_hash = await asyncio.to_thread(
+            hash_password, payload.new_password
+        )
+        await asyncio.to_thread(db.update_password, user_id, password_hash)
+        # Log out other devices; keep this one when it is identifiable via
+        # the X-Session-Id header the app already sends for session lists.
+        current_session = request.headers.get("x-session-id", "")
+        keep = None
+        if current_session and await asyncio.to_thread(
+            db.session_belongs_to, user_id, current_session
+        ):
+            keep = current_session
+        await asyncio.to_thread(db.revoke_all_sessions, user_id, keep)
+        await asyncio.to_thread(
+            _audit, user_id, user["email"], "password_changed", request, None
+        )
+        return {"status": "password_changed", "kept_current_session": bool(keep)}
+
     @app.get("/api/me")
     async def me(request: Request):
         user_id = require_user_id(request)
         user = await asyncio.to_thread(db.get_user_by_id, user_id)
         if user is None:
             raise HTTPException(401, "Sign in required.")
-        return {"id": int(user["id"]), "email": user["email"]}
+        return {
+            "id": int(user["id"]),
+            "email": user["email"],
+            "email_verified": bool(user.get("email_verified")),
+        }
+
+    @app.delete("/api/me")
+    async def delete_me(payload: DeleteAccountRequest, request: Request):
+        user_id = require_user_id(request)
+        enforce_limit(f"delete-account:{user_id}", 5, 3600)
+        user = await asyncio.to_thread(db.get_user_auth_by_id, user_id)
+        if user is None:
+            raise HTTPException(401, "Sign in required.")
+        ok = await asyncio.to_thread(
+            verify_password, payload.password, user["password_hash"]
+        )
+        if not ok:
+            raise HTTPException(401, "Password is incorrect.")
+        # Deletes user, sessions, tokens and login events; crash reports
+        # are anonymized. Google-only accounts first set a password via
+        # forgot-password, then confirm with it here.
+        await asyncio.to_thread(db.delete_user, user_id)
+        return {"status": "deleted"}
+
+    # -- push tokens (registration only; no FCM sending yet) ----------------
+    @app.post("/api/me/push-token")
+    async def register_push_token(payload: PushTokenRequest, request: Request):
+        user_id = require_user_id(request)
+        enforce_limit(f"push-token:{user_id}", 30, 3600)
+        await asyncio.to_thread(
+            db.upsert_push_token, user_id, payload.token, payload.platform
+        )
+        return {"status": "registered", "platform": payload.platform}
+
+    @app.delete("/api/me/push-token")
+    async def unregister_push_token(
+        request: Request,
+        payload: PushTokenDeleteRequest | None = Body(default=None),
+        token: str = "",
+    ):
+        user_id = require_user_id(request)
+        enforce_limit(f"push-token:{user_id}", 30, 3600)
+        raw_token = payload.token if payload else token
+        if not raw_token or len(raw_token) > 1024:
+            raise HTTPException(422, "A push token is required.")
+        await asyncio.to_thread(db.delete_push_token, user_id, raw_token)
+        return {"status": "unregistered"}
+
+    # -- crash reports -------------------------------------------------------
+    def _clean_text(raw: str | None, limit: int) -> str | None:
+        if raw is None:
+            return None
+        cleaned = "".join(
+            ch for ch in raw if ch.isprintable() or ch in "\n\t"
+        ).strip()[:limit]
+        return cleaned or None
+
+    @app.post("/api/crash-reports", status_code=201)
+    async def create_crash_report(payload: CrashReportRequest, request: Request):
+        actor, user_id = actor_key(request)
+        enforce_limit(f"crash:{actor}", 20, 3600)
+        enforce_limit(f"crash-ip:{_client_ip(request, settings)}", 60, 3600)
+        report_id = await asyncio.to_thread(
+            db.create_crash_report,
+            user_id,
+            _clean_text(payload.app_version, 64) or "unknown",
+            _clean_text(payload.android_version, 64),
+            _clean_text(payload.device_model, 128),
+            # Stack trace keeps its newlines; size capped by the schema.
+            payload.stack_trace[:16384],
+            _clean_text(payload.message, 1024),
+            _client_ip(request, settings),
+            _user_agent(request),
+        )
+        return {"status": "received", "id": report_id}
 
     @app.get("/api/me/sessions")
     async def my_sessions(request: Request):
@@ -471,6 +825,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         limit = max(1, min(limit, 200))
         events = await asyncio.to_thread(db.recent_login_events, limit)
         return {"events": events}
+
+    @app.get("/api/admin/crash-reports")
+    async def admin_crash_reports(request: Request, limit: int = 50):
+        require_admin(request)
+        enforce_limit(f"admin:{_client_ip(request, settings)}", 60, 3600)
+        limit = max(1, min(limit, 200))
+        reports = await asyncio.to_thread(db.list_crash_reports, limit)
+        return {"crash_reports": reports, "count": len(reports)}
+
+    @app.get("/admin", response_class=HTMLResponse)
+    async def admin_dashboard():
+        # Public static shell with no data; the APIs it calls stay locked
+        # behind X-Admin-Token (404 when the token env is unset).
+        return HTMLResponse(ADMIN_HTML)
 
     return app
 
