@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 
 /** Design tokens from Kaiser's Figma design system (Studio Graphite + Warm Paper). */
 data class LinkoraColors(
@@ -57,6 +58,9 @@ val LightColors = LinkoraColors(
     border = Color(0xFFE3E1D9),
     isDark = false,
 )
+
+/** JetBrains Mono stand-in for meta/size labels until font files ship. */
+val MonoFont = FontFamily.Monospace
 
 val LocalLinkoraColors = staticCompositionLocalOf { DarkColors }
 
