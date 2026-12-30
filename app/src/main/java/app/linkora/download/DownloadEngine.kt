@@ -324,31 +324,46 @@ class DownloadEngine(
         }
     }
 
-    /** Demo transfer so the full queue/history/player flow works before the
-     *  backend is deployed. Writes a real file of the expected size class. */
+    /**
+     * Demo transfer until the backend is deployed: downloads a real,
+     * playable sample media file (CC0) so in-app playback and
+     * "Open with" other players genuinely work in demo mode, instead
+     * of writing dummy bytes no player can open.
+     */
     private suspend fun simulateTransfer(item: DownloadItem) {
+        val sampleUrl = if (item.kind == MediaKind.AUDIO)
+            "https://interactive-examples.mdn.mozilla.net/media/cc0-audio/t-rex-roar.mp3"
+        else
+            "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4"
         val part = partFile(item)
-        val total = item.totalBytes.coerceIn(1_000_000, 60_000_000)
-        var downloaded = if (part.exists()) part.length() else 0L
-        val chunk = ByteArray(256 * 1024)
-        var lastUi = 0L
-        FileOutputStream(part, downloaded > 0).use { out ->
-            while (downloaded < total) {
-                delay(90)
-                val n = minOf(chunk.size.toLong(), total - downloaded).toInt()
-                out.write(chunk, 0, n)
-                downloaded += n
-                val now = System.currentTimeMillis()
-                if (now - lastUi > 300) {
-                    lastUi = now
-                    _speeds.update { it + (item.id to 8_000_000L) }
-                    db.updateProgress(item.id, downloaded, total, DownloadState.DOWNLOADING)
-                    refresh()
+        if (part.exists()) part.delete()
+        val req = Request.Builder().url(sampleUrl).build()
+        api.http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("Demo download failed (${resp.code})")
+            val body = resp.body ?: throw IOException("Empty response")
+            val total = if (body.contentLength() > 0) body.contentLength() else item.totalBytes
+            var downloaded = 0L
+            var lastUi = 0L
+            FileOutputStream(part).use { out ->
+                val buf = ByteArray(64 * 1024)
+                val input = body.byteStream()
+                while (true) {
+                    val read = input.read(buf)
+                    if (read == -1) break
+                    out.write(buf, 0, read)
+                    downloaded += read
+                    val now = System.currentTimeMillis()
+                    if (now - lastUi > 300) {
+                        lastUi = now
+                        _speeds.update { it + (item.id to 2_000_000L) }
+                        db.updateProgress(item.id, downloaded, total, DownloadState.DOWNLOADING)
+                        refresh()
+                    }
                 }
+                out.flush()
             }
-            out.flush()
+            finish(item, part, downloaded)
         }
-        finish(item, part, downloaded)
     }
 
     private fun finish(item: DownloadItem, part: File, size: Long) {
