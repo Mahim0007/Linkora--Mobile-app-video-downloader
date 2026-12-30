@@ -1,0 +1,606 @@
+package app.linkora.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.linkora.data.DownloadItem
+import app.linkora.data.DownloadState
+import app.linkora.data.MediaKind
+import app.linkora.data.Platform
+import app.linkora.data.formatBytes
+import app.linkora.theme.LocalLinkoraColors
+
+@Composable
+fun LibraryScreen(
+    items: List<DownloadItem>,
+    speeds: Map<Long, Long>,
+    onPlay: (DownloadItem) -> Unit,
+    onPause: (Long) -> Unit,
+    onResume: (Long) -> Unit,
+    onCancel: (Long) -> Unit,
+    onDelete: (DownloadItem) -> Unit,
+    onRename: (Long, String) -> Unit,
+    onShare: (DownloadItem) -> Unit,
+    onPasteLink: () -> Unit,
+) {
+    val c = LocalLinkoraColors.current
+    var query by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf("All") }
+    var optionsFor by remember { mutableStateOf<DownloadItem?>(null) }
+    var downloadingFor by remember { mutableStateOf<DownloadItem?>(null) }
+
+    val done = items.filter { it.state == DownloadState.DONE }
+    val totalOnDevice = done.sumOf { it.totalBytes }
+    val filters = listOf("All", "Video", "Audio", "YouTube", "Instagram", "Facebook", "X", "Reddit")
+    val visible = items.filter { item ->
+        val matchesFilter = when (filter) {
+            "All" -> true
+            "Video" -> item.kind == MediaKind.VIDEO
+            "Audio" -> item.kind == MediaKind.AUDIO
+            else -> item.platform.label == filter
+        }
+        matchesFilter && (query.isBlank() ||
+            item.title.contains(query, ignoreCase = true) ||
+            item.author.contains(query, ignoreCase = true))
+    }
+    val active = visible.filter {
+        it.state == DownloadState.DOWNLOADING || it.state == DownloadState.QUEUED ||
+            it.state == DownloadState.PAUSED
+    }
+    val saved = visible.filter { it.state == DownloadState.DONE }
+    val failed = visible.filter { it.state == DownloadState.FAILED }
+
+    LazyColumn(
+        Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Spacer(Modifier.height(12.dp))
+            Text("Library", color = c.ink, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
+            Text(
+                "${done.size} saved items · ${formatBytes(totalOnDevice)} on device",
+                color = c.secondaryInk, fontSize = 13.5.sp,
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.surface)
+                    .border(1.dp, c.border, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Search, null, tint = c.mutedInk, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Box(Modifier.weight(1f)) {
+                    if (query.isEmpty()) Text("Search saved history",
+                        color = c.mutedInk, fontSize = 14.sp)
+                    BasicTextField(
+                        value = query, onValueChange = { query = it }, singleLine = true,
+                        textStyle = TextStyle(color = c.ink, fontSize = 14.sp),
+                        cursorBrush = SolidColor(c.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    Icon(Icons.Filled.Close, "Clear search", tint = c.secondaryInk,
+                        modifier = Modifier.size(20.dp).clickable { query = "" })
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(filters) { f ->
+                    val sel = filter == f
+                    Box(
+                        Modifier.clip(RoundedCornerShape(999.dp))
+                            .background(if (sel) c.ink else c.surface)
+                            .border(1.dp, c.border, RoundedCornerShape(999.dp))
+                            .clickable { filter = f }
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                    ) {
+                        Text(f, fontSize = 13.5.sp, fontWeight = FontWeight.Bold,
+                            color = if (sel) c.canvas else c.secondaryInk)
+                    }
+                }
+            }
+        }
+
+        if (items.isEmpty()) {
+            item { EmptyLibrary(onPasteLink) }
+        } else if (visible.isEmpty()) {
+            item {
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 60.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(Icons.Filled.Search, null, tint = c.mutedInk,
+                        modifier = Modifier.size(44.dp))
+                    Spacer(Modifier.height(14.dp))
+                    Text("No matching files", color = c.ink,
+                        fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Nothing in your saved history matched \"$query\". " +
+                            "Check the spelling or clear filters.",
+                        color = c.secondaryInk, fontSize = 13.5.sp,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Box(
+                        Modifier.clip(RoundedCornerShape(14.dp)).background(c.ink)
+                            .clickable { query = ""; filter = "All" }
+                            .padding(horizontal = 22.dp, vertical = 13.dp),
+                    ) { Text("Clear search", color = c.canvas, fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
+
+        items(active, key = { it.id }) { item ->
+            ActiveDownloadCard(
+                item = item, speed = speeds[item.id] ?: 0,
+                onClick = { downloadingFor = item },
+                onPause = { onPause(item.id) },
+                onResume = { onResume(item.id) },
+            )
+        }
+        if (saved.isNotEmpty()) {
+            item { SectionTitle("Saved on this phone") }
+            items(saved, key = { it.id }) { item ->
+                DownloadRow(item, onClick = { onPlay(item) }) {
+                    Icon(Icons.Filled.Share, "Options", tint = c.secondaryInk,
+                        modifier = Modifier.size(22.dp).clickable { optionsFor = item }
+                            .padding(2.dp))
+                }
+            }
+        }
+        if (failed.isNotEmpty()) {
+            item { SectionTitle("Failed") }
+            items(failed, key = { it.id }) { item ->
+                DownloadRow(item, onClick = { onResume(item.id) }) {
+                    Icon(Icons.Filled.Refresh, "Retry", tint = c.accent,
+                        modifier = Modifier.size(22.dp).clickable { onResume(item.id) })
+                }
+            }
+        }
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+
+    optionsFor?.let { item ->
+        FileOptionsSheet(
+            item = item,
+            onDismiss = { optionsFor = null },
+            onPlay = { optionsFor = null; onPlay(item) },
+            onShare = { optionsFor = null; onShare(item) },
+            onRename = { name -> onRename(item.id, name) },
+            onDelete = { optionsFor = null; onDelete(item) },
+        )
+    }
+    downloadingFor?.let { item ->
+        val live = items.firstOrNull { it.id == item.id } ?: item
+        DownloadingSheet(
+            item = live,
+            queue = items.filter {
+                it.state == DownloadState.QUEUED || it.state == DownloadState.PAUSED
+            },
+            speed = speeds[live.id] ?: 0,
+            onDismiss = { downloadingFor = null },
+            onPause = { onPause(live.id) },
+            onResume = { onResume(live.id) },
+            onCancel = { downloadingFor = null; onCancel(live.id) },
+        )
+    }
+}
+
+@Composable
+private fun EmptyLibrary(onPasteLink: () -> Unit) {
+    val c = LocalLinkoraColors.current
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 70.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier.size(84.dp).clip(RoundedCornerShape(26.dp)).background(c.surface)
+                .border(1.dp, c.border, RoundedCornerShape(26.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Filled.Download, null, tint = c.accent, modifier = Modifier.size(36.dp))
+        }
+        Spacer(Modifier.height(20.dp))
+        Text("No saved media yet", color = c.ink, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Copy any link from YouTube, Instagram, Facebook, X, or Reddit " +
+                "to save video or audio offline.",
+            color = c.secondaryInk, fontSize = 14.sp,
+        )
+        Spacer(Modifier.height(20.dp))
+        Box(
+            Modifier.clip(RoundedCornerShape(16.dp)).background(c.ink)
+                .clickable { onPasteLink() }.padding(horizontal = 26.dp, vertical = 15.dp),
+        ) { Text("Paste a link", color = c.canvas, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+    }
+}
+
+@Composable
+private fun ActiveDownloadCard(
+    item: DownloadItem, speed: Long,
+    onClick: () -> Unit, onPause: () -> Unit, onResume: () -> Unit,
+) {
+    val c = LocalLinkoraColors.current
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(c.surface)
+            .border(1.dp, c.accent.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+            .clickable { onClick() }.padding(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Thumb(item.thumbnailUrl, item.kind, Modifier.size(52.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(item.title, color = c.ink, fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "${item.platform.label} · ${item.formatLabel} · " +
+                        when (item.state) {
+                            DownloadState.DOWNLOADING -> "Saving"
+                            DownloadState.PAUSED -> "Paused"
+                            else -> "Waiting in queue"
+                        },
+                    color = c.accent, fontSize = 12.5.sp,
+                )
+            }
+            Box(
+                Modifier.size(44.dp).clip(RoundedCornerShape(13.dp)).background(c.raised)
+                    .clickable {
+                        if (item.state == DownloadState.DOWNLOADING) onPause() else onResume()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (item.state == DownloadState.DOWNLOADING) Icons.Filled.Pause
+                    else Icons.Filled.PlayArrow,
+                    contentDescription = "Pause or resume", tint = c.ink,
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        LinearProgressIndicator(
+            progress = { item.progress },
+            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+            color = c.accent, trackColor = c.raised,
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(
+                "${formatBytes(item.downloadedBytes)} / ${formatBytes(item.totalBytes)}" +
+                    "  (${(item.progress * 100).toInt()}%)",
+                color = c.secondaryInk, fontSize = 12.5.sp,
+            )
+            if (speed > 0) {
+                val remaining = if (item.totalBytes > item.downloadedBytes)
+                    (item.totalBytes - item.downloadedBytes) / speed else 0
+                Text("${formatBytes(speed)}/s · ${remaining}s left",
+                    color = c.secondaryInk, fontSize = 12.5.sp)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DownloadingSheet(
+    item: DownloadItem,
+    queue: List<DownloadItem>,
+    speed: Long,
+    onDismiss: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val c = LocalLinkoraColors.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.surface,
+    ) {
+        Column(
+            Modifier.padding(horizontal = 22.dp).padding(bottom = 30.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Active download", color = c.ink, fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp)
+                if (queue.isNotEmpty()) {
+                    Text(
+                        "${queue.size} in queue", color = c.accent, fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                            .background(c.accentSoft)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+            Box(contentAlignment = Alignment.Center) {
+                val accent = c.accent; val track = c.raised
+                Canvas(Modifier.size(190.dp)) {
+                    val stroke = 16.dp.toPx()
+                    drawArc(track, -90f, 360f, false,
+                        topLeft = Offset(stroke / 2, stroke / 2),
+                        size = Size(size.width - stroke, size.height - stroke),
+                        style = Stroke(stroke, cap = StrokeCap.Round))
+                    drawArc(accent, -90f, 360f * item.progress, false,
+                        topLeft = Offset(stroke / 2, stroke / 2),
+                        size = Size(size.width - stroke, size.height - stroke),
+                        style = Stroke(stroke, cap = StrokeCap.Round))
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("${(item.progress * 100).toInt()}%", color = c.ink,
+                        fontSize = 42.sp, fontWeight = FontWeight.ExtraBold)
+                    if (speed > 0) Text("${formatBytes(speed)}/s", color = c.accent,
+                        fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            Text(item.title, color = c.ink, fontWeight = FontWeight.Bold, fontSize = 17.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${item.platform.label} · ${item.formatLabel}",
+                color = c.secondaryInk, fontSize = 13.sp)
+            Spacer(Modifier.height(18.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                StatBox(Modifier.weight(1f), formatBytes(item.downloadedBytes), "Downloaded")
+                StatBox(Modifier.weight(1f), formatBytes(item.totalBytes), "Total size")
+                StatBox(
+                    Modifier.weight(1f),
+                    if (speed > 0 && item.totalBytes > item.downloadedBytes)
+                        "${(item.totalBytes - item.downloadedBytes) / speed}s" else "—",
+                    "Remaining",
+                )
+            }
+            Spacer(Modifier.height(18.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(
+                    Modifier.weight(1f).height(54.dp).clip(RoundedCornerShape(16.dp))
+                        .background(c.ink)
+                        .clickable {
+                            if (item.state == DownloadState.DOWNLOADING) onPause() else onResume()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (item.state == DownloadState.DOWNLOADING) "Pause" else "Resume",
+                        color = c.canvas, fontWeight = FontWeight.Bold, fontSize = 15.5.sp,
+                    )
+                }
+                Box(
+                    Modifier.weight(1f).height(54.dp).clip(RoundedCornerShape(16.dp))
+                        .background(c.accentSoft).clickable { onCancel() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Cancel", color = c.accent, fontWeight = FontWeight.Bold,
+                        fontSize = 15.5.sp)
+                }
+            }
+            if (queue.isNotEmpty()) {
+                Spacer(Modifier.height(22.dp))
+                SectionTitle("Up next in queue")
+                queue.take(6).forEach { q ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 5.dp)
+                            .clip(RoundedCornerShape(16.dp)).background(c.raised)
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(q.title, color = c.ink, fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.5.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                            Text("${q.platform.label} · ${q.formatLabel} · ${formatBytes(q.totalBytes)}",
+                                color = c.secondaryInk, fontSize = 12.sp)
+                        }
+                        Text(
+                            if (q.state == DownloadState.PAUSED) "Paused" else "Waiting",
+                            color = if (q.state == DownloadState.PAUSED) c.accent
+                                    else c.secondaryInk,
+                            fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatBox(modifier: Modifier, value: String, label: String) {
+    val c = LocalLinkoraColors.current
+    Column(
+        modifier.clip(RoundedCornerShape(16.dp)).background(c.raised)
+            .padding(vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(value, color = c.ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        Text(label, color = c.secondaryInk, fontSize = 11.5.sp)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FileOptionsSheet(
+    item: DownloadItem,
+    onDismiss: () -> Unit,
+    onPlay: () -> Unit,
+    onShare: () -> Unit,
+    onRename: (String) -> Unit,
+    onDelete: () -> Unit,
+) {
+    val c = LocalLinkoraColors.current
+    var showRename by remember { mutableStateOf(false) }
+    var showDelete by remember { mutableStateOf(false) }
+    var newName by remember(item.id) { mutableStateOf(item.title) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.surface,
+    ) {
+        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Thumb(item.thumbnailUrl, item.kind, Modifier.size(54.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(item.title, color = c.ink, fontWeight = FontWeight.Bold,
+                        fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "${item.platform.label} · ${item.formatLabel} · ${formatBytes(item.totalBytes)}",
+                        color = c.secondaryInk, fontSize = 12.5.sp,
+                    )
+                }
+                Icon(Icons.Filled.Close, "Close", tint = c.secondaryInk,
+                    modifier = Modifier.size(24.dp).clickable { onDismiss() })
+            }
+            Spacer(Modifier.height(18.dp))
+            OptionRow(Icons.Filled.PlayArrow,
+                if (item.kind == MediaKind.AUDIO) "Play audio" else "Play video",
+                "Open in Linkora Studio Player") { onPlay() }
+            OptionRow(Icons.Filled.Share, "Share file", "WhatsApp, Telegram, Files") { onShare() }
+            OptionRow(Icons.Filled.Edit, "Rename file", "Edit title stored on device") {
+                showRename = true
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 5.dp)
+                    .clip(RoundedCornerShape(18.dp)).background(c.accentSoft)
+                    .clickable { showDelete = true }
+                    .padding(horizontal = 16.dp, vertical = 15.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Delete, null, tint = c.accent)
+                Spacer(Modifier.width(14.dp))
+                Column {
+                    Text("Delete file", color = c.accent, fontWeight = FontWeight.Bold,
+                        fontSize = 15.5.sp)
+                    Text("Remove permanently from storage", color = c.secondaryInk,
+                        fontSize = 12.5.sp)
+                }
+            }
+        }
+    }
+
+    if (showRename) {
+        AlertDialog(
+            onDismissRequest = { showRename = false },
+            title = { Text("Rename file") },
+            text = {
+                OutlinedTextField(value = newName, onValueChange = { newName = it },
+                    singleLine = true)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (newName.isNotBlank()) onRename(newName.trim())
+                    showRename = false
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRename = false }) { Text("Cancel") }
+            },
+        )
+    }
+    if (showDelete) {
+        AlertDialog(
+            onDismissRequest = { showDelete = false },
+            title = {
+                Text(if (item.kind == MediaKind.AUDIO) "Delete audio file?"
+                     else "Delete video file?")
+            },
+            text = {
+                Text(
+                    "${item.title} (${formatBytes(item.totalBytes)}) will be " +
+                        "permanently removed from Linkora and device storage."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showDelete = false; onDelete() }) {
+                    Text("Delete", color = c.accent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDelete = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun OptionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String, subtitle: String, onClick: () -> Unit,
+) {
+    val c = LocalLinkoraColors.current
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 5.dp)
+            .clip(RoundedCornerShape(18.dp)).background(c.raised)
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = c.ink)
+        Spacer(Modifier.width(14.dp))
+        Column {
+            Text(title, color = c.ink, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
+            Text(subtitle, color = c.secondaryInk, fontSize = 12.5.sp)
+        }
+    }
+}
