@@ -13,14 +13,14 @@ android {
         minSdk = 24
         targetSdk = 35
         versionCode = 4
-        versionName = "1.0"
+        versionName = "1.1.1"
         // Google sign-in (optional): set GOOGLE_CLIENT_ID env var or
         // -PgoogleClientId=... to the OAuth *web* client ID (same value the
         // server uses as GOOGLE_CLIENT_ID). Empty = tapping the Google
         // button explains the missing setup; no fake success. See README.
         val googleClientId = System.getenv("GOOGLE_CLIENT_ID")
             ?: (findProperty("googleClientId") as String?)
-            ?: ""
+            ?: "482400356131-n6vgckr07cl6dtqjp25ei8csudbtfg0u.apps.googleusercontent.com"
         buildConfigField("String", "GOOGLE_CLIENT_ID", "\"$googleClientId\"")
         // Only ship the ABIs real phones use -> smaller APK
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
