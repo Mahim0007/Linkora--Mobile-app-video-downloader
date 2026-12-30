@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -46,6 +47,7 @@ import androidx.core.content.FileProvider
 import app.linkora.data.DownloadItem
 import app.linkora.data.DownloadState
 import app.linkora.data.Platform
+import app.linkora.download.DownloadService
 import app.linkora.net.ResolveResult
 import app.linkora.theme.LinkoraTheme
 import app.linkora.theme.LocalLinkoraColors
@@ -54,11 +56,15 @@ import app.linkora.ui.AuthScreen
 import app.linkora.ui.BottomNav
 import app.linkora.ui.HomeScreen
 import app.linkora.ui.HomeState
+import app.linkora.ui.InfoPage
+import app.linkora.ui.InfoScreen
 import app.linkora.ui.LibraryScreen
 import app.linkora.ui.LogoMark
+import app.linkora.ui.OnboardingScreen
 import app.linkora.ui.PlayerScreen
 import app.linkora.ui.ProfileScreen
 import app.linkora.ui.SettingsScreen
+import app.linkora.ui.StorageScreen
 import app.linkora.ui.Tab
 import app.linkora.update.UpdateInfo
 import app.linkora.update.Updater
@@ -68,11 +74,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
-private enum class Screen { SPLASH, MAIN, AUTH, PROFILE, SETTINGS }
+private enum class Screen { SPLASH, ONBOARDING, MAIN, AUTH, PROFILE, SETTINGS, INFO, STORAGE }
 
 class MainActivity : ComponentActivity() {
 
     private var sharedLink by mutableStateOf<String?>(null)
+    private var openLibrary by mutableStateOf(false)
 
     private val notifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -80,6 +87,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         sharedLink = extractSharedLink(intent)
+        openLibrary = intent?.getBooleanExtra(
+            DownloadService.EXTRA_OPEN_LIBRARY, false
+        ) == true
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
@@ -87,12 +97,22 @@ class MainActivity : ComponentActivity() {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         val app = application as LinkoraApp
-        setContent { LinkoraRoot(app, sharedLink) { sharedLink = null } }
+        setContent {
+            LinkoraRoot(
+                app, sharedLink, openLibrary,
+                onSharedConsumed = { sharedLink = null },
+                onLibraryOpened = { openLibrary = false },
+            )
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        sharedLink = extractSharedLink(intent)
+        setIntent(intent)
+        extractSharedLink(intent)?.let { sharedLink = it }
+        if (intent.getBooleanExtra(DownloadService.EXTRA_OPEN_LIBRARY, false)) {
+            openLibrary = true
+        }
     }
 
     private fun extractSharedLink(intent: Intent?): String? {
@@ -103,7 +123,13 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun LinkoraRoot(app: LinkoraApp, sharedLink: String?, onSharedConsumed: () -> Unit) {
+private fun LinkoraRoot(
+    app: LinkoraApp,
+    sharedLink: String?,
+    openLibrary: Boolean,
+    onSharedConsumed: () -> Unit,
+    onLibraryOpened: () -> Unit,
+) {
     var themeMode by remember { mutableStateOf(app.prefs.themeMode) }
     LinkoraTheme(themeMode) {
         val c = LocalLinkoraColors.current
@@ -118,6 +144,9 @@ private fun LinkoraRoot(app: LinkoraApp, sharedLink: String?, onSharedConsumed: 
         var authBusy by remember { mutableStateOf(false) }
         var authError by remember { mutableStateOf<String?>(null) }
         var email by remember { mutableStateOf(app.prefs.userEmail) }
+        var infoPage by remember { mutableStateOf(InfoPage.ABOUT) }
+        var infoReturn by remember { mutableStateOf(Screen.PROFILE) }
+        var storageReturn by remember { mutableStateOf(Screen.PROFILE) }
         var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
         var updateProgress by remember { mutableStateOf<Float?>(null) }
         var updateError by remember { mutableStateOf<String?>(null) }
@@ -134,6 +163,7 @@ private fun LinkoraRoot(app: LinkoraApp, sharedLink: String?, onSharedConsumed: 
             scope.launch {
                 homeState = when (val r = app.api.resolve(clean)) {
                     is ResolveResult.Ok -> HomeState.Ready(r.media, fromClipboard)
+                    is ResolveResult.Playlist -> HomeState.PlaylistReady(r.playlist)
                     is ResolveResult.Error -> HomeState.Failed(r.kind, r.message)
                 }
             }
@@ -153,14 +183,22 @@ private fun LinkoraRoot(app: LinkoraApp, sharedLink: String?, onSharedConsumed: 
             resolve(url, fromClipboard = true)
         }
 
-        LaunchedEffect(Unit) {
-            delay(1400)
+        fun enterMain() {
             screen = Screen.MAIN
             if (sharedLink != null) {
                 resolve(sharedLink)
                 onSharedConsumed()
-            } else {
+            } else if (!openLibrary) {
                 checkClipboard()
+            }
+        }
+
+        LaunchedEffect(Unit) {
+            delay(1400)
+            if (app.prefs.onboardingDone) {
+                enterMain()
+            } else {
+                screen = Screen.ONBOARDING
             }
             // In-app update check (GitHub Releases)
             updateInfo = Updater.check()
@@ -169,6 +207,14 @@ private fun LinkoraRoot(app: LinkoraApp, sharedLink: String?, onSharedConsumed: 
             if (sharedLink != null && screen == Screen.MAIN) {
                 resolve(sharedLink)
                 onSharedConsumed()
+            }
+        }
+        // Download-complete notification tap -> Library tab.
+        LaunchedEffect(openLibrary, screen) {
+            if (openLibrary && screen != Screen.SPLASH && screen != Screen.ONBOARDING) {
+                screen = Screen.MAIN
+                tab = Tab.LIBRARY
+                onLibraryOpened()
             }
         }
 
@@ -193,10 +239,51 @@ private fun LinkoraRoot(app: LinkoraApp, sharedLink: String?, onSharedConsumed: 
 
         when (screen) {
             Screen.SPLASH -> SplashScreen()
+            Screen.ONBOARDING -> OnboardingScreen(
+                onFinish = {
+                    app.prefs.onboardingDone = true
+                    enterMain()
+                },
+            )
+            Screen.INFO -> {
+                BackHandler { screen = infoReturn }
+                InfoScreen(
+                    page = infoPage,
+                    onBack = { screen = infoReturn },
+                    onOpenPage = { infoPage = it },
+                )
+            }
+            Screen.STORAGE -> {
+                BackHandler { screen = storageReturn }
+                StorageScreen(
+                    items = items,
+                    onBack = { screen = storageReturn },
+                    onClearHistory = {
+                        // Metadata only — downloaded files stay on disk.
+                        app.db.clearHistory()
+                        app.engine.refresh()
+                    },
+                    onDeleteAllDownloads = {
+                        // Files + history for saved items, one refresh at the end.
+                        doneItems.forEach { item ->
+                            item.filePath?.let { path ->
+                                runCatching { File(path).delete() }
+                            }
+                            app.db.delete(item.id)
+                        }
+                        app.engine.refresh()
+                    },
+                )
+            }
             Screen.AUTH -> AuthScreen(
                 onBack = { screen = Screen.MAIN },
                 busy = authBusy, error = authError,
                 onGuest = { screen = Screen.MAIN },
+                onForgotPassword = { app.api.forgotPassword(it) },
+                onResetPassword = { token, password ->
+                    app.api.resetPassword(token, password)
+                },
+                googleClientId = BuildConfig.GOOGLE_CLIENT_ID,
                 onAuth = { create, mail, password ->
                     authBusy = true; authError = null
                     scope.launch {
@@ -232,11 +319,41 @@ private fun LinkoraRoot(app: LinkoraApp, sharedLink: String?, onSharedConsumed: 
                 },
                 loadActivity = { app.api.fetchAccountActivity() },
                 onRevokeSession = { sessionId -> app.api.revokeSession(sessionId) },
+                onOpenStorage = {
+                    storageReturn = Screen.PROFILE; screen = Screen.STORAGE
+                },
+                onOpenInfo = { page ->
+                    infoPage = page; infoReturn = Screen.PROFILE; screen = Screen.INFO
+                },
+                emailVerified = app.prefs.emailVerified,
+                onRefreshMe = { app.api.fetchMe() },
+                onResendVerification = { onDevToken ->
+                    app.api.resendVerification(onDevToken)
+                },
+                onVerifyEmail = { app.api.verifyEmail(it) },
+                onChangePassword = { current, new ->
+                    app.api.changePassword(current, new)
+                },
+                onDeleteAccount = { app.api.deleteAccount(it) },
+                onAccountDeleted = {
+                    // Local session already wiped by Api.deleteAccount;
+                    // downloads/history on this phone stay untouched.
+                    email = null
+                    screen = Screen.MAIN
+                    Toast.makeText(context, "Account deleted",
+                        Toast.LENGTH_LONG).show()
+                },
             )
             Screen.SETTINGS -> SettingsScreen(
                 prefs = app.prefs, themeMode = themeMode,
                 onThemeChange = { themeMode = it; app.prefs.themeMode = it },
                 onBack = { screen = Screen.PROFILE },
+                onOpenStorage = {
+                    storageReturn = Screen.SETTINGS; screen = Screen.STORAGE
+                },
+                onOpenInfo = { page ->
+                    infoPage = page; infoReturn = Screen.SETTINGS; screen = Screen.INFO
+                },
             )
             Screen.MAIN -> Scaffold(
                 containerColor = c.canvas,
@@ -274,6 +391,27 @@ private fun LinkoraRoot(app: LinkoraApp, sharedLink: String?, onSharedConsumed: 
                                 app.prefs.themeMode = themeMode
                             },
                             onPlayItem = { playing = it; tab = Tab.PLAYER },
+                            hasServer = app.api.hasServer,
+                            onSearch = { app.api.search(it) },
+                            onQueuePlaylist = { playlist, entries, kind ->
+                                entries.forEach { entry ->
+                                    app.engine.enqueueByUrl(
+                                        url = entry.url,
+                                        title = entry.title,
+                                        author = entry.uploader
+                                            .ifEmpty { playlist.uploader },
+                                        platform = playlist.platform,
+                                        kind = kind,
+                                        thumbnailUrl = entry.thumbnailUrl,
+                                    )
+                                }
+                                Toast.makeText(
+                                    context,
+                                    "${entries.size} added to download queue",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                tab = Tab.LIBRARY
+                            },
                         )
                         Tab.LIBRARY -> LibraryScreen(
                             items = items, speeds = speeds,
@@ -285,6 +423,10 @@ private fun LinkoraRoot(app: LinkoraApp, sharedLink: String?, onSharedConsumed: 
                             onRename = { id, name -> app.engine.rename(id, name) },
                             onShare = { shareItem(it) },
                             onPasteLink = { tab = Tab.GRAB },
+                            onToggleFavorite = { item ->
+                                app.db.setFavorite(item.id, !item.favorite)
+                                app.engine.refresh()
+                            },
                         )
                         Tab.PLAYER -> PlayerScreen(
                             item = playing?.let { p -> items.firstOrNull { it.id == p.id } ?: p },

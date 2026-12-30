@@ -10,7 +10,7 @@ import android.database.sqlite.SQLiteOpenHelper
  * Works offline and in guest mode; nothing here needs an account.
  * All queries are parameterized (no string-built SQL).
  */
-class Db(context: Context) : SQLiteOpenHelper(context, "linkora.db", null, 1) {
+class Db(context: Context) : SQLiteOpenHelper(context, "linkora.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -21,7 +21,9 @@ class Db(context: Context) : SQLiteOpenHelper(context, "linkora.db", null, 1) {
               platform TEXT NOT NULL, kind TEXT NOT NULL, format_label TEXT NOT NULL,
               ext TEXT NOT NULL, thumb TEXT, total INTEGER NOT NULL DEFAULT 0,
               downloaded INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL,
-              file_path TEXT, created_at INTEGER NOT NULL, error TEXT
+              file_path TEXT, created_at INTEGER NOT NULL, error TEXT,
+              favorite INTEGER NOT NULL DEFAULT 0,
+              format_id TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
@@ -29,7 +31,20 @@ class Db(context: Context) : SQLiteOpenHelper(context, "linkora.db", null, 1) {
         db.execSQL("CREATE INDEX idx_downloads_state ON downloads(state)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        if (old < 2) {
+            // v2: favorites. Existing rows default to not-favorite.
+            db.execSQL(
+                "ALTER TABLE downloads ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0"
+            )
+        }
+        if (old < 3) {
+            // v3: chosen server format_id. '' = resolve-at-transfer.
+            db.execSQL(
+                "ALTER TABLE downloads ADD COLUMN format_id TEXT NOT NULL DEFAULT ''"
+            )
+        }
+    }
 
     fun insert(item: DownloadItem): Long {
         val v = ContentValues().apply {
@@ -39,6 +54,8 @@ class Db(context: Context) : SQLiteOpenHelper(context, "linkora.db", null, 1) {
             put("thumb", item.thumbnailUrl); put("total", item.totalBytes)
             put("downloaded", item.downloadedBytes); put("state", item.state.name)
             put("file_path", item.filePath); put("created_at", item.createdAt)
+            put("favorite", if (item.favorite) 1 else 0)
+            put("format_id", item.formatId)
         }
         return writableDatabase.insert("downloads", null, v)
     }
@@ -68,6 +85,25 @@ class Db(context: Context) : SQLiteOpenHelper(context, "linkora.db", null, 1) {
 
     fun delete(id: Long) =
         writableDatabase.delete("downloads", "id=?", arrayOf(id.toString()))
+
+    fun setFavorite(id: Long, favorite: Boolean) {
+        val v = ContentValues().apply { put("favorite", if (favorite) 1 else 0) }
+        writableDatabase.update("downloads", v, "id=?", arrayOf(id.toString()))
+    }
+
+    /**
+     * Remove history metadata for finished items (saved / failed / cancelled)
+     * WITHOUT deleting the downloaded files. Active queue entries are left
+     * untouched so an in-progress download is never orphaned.
+     * Returns how many history entries were removed.
+     */
+    fun clearHistory(): Int = writableDatabase.delete(
+        "downloads", "state IN (?,?,?)",
+        arrayOf(
+            DownloadState.DONE.name, DownloadState.FAILED.name,
+            DownloadState.CANCELLED.name,
+        ),
+    )
 
     fun get(id: Long): DownloadItem? =
         query("id=?", arrayOf(id.toString()), null).firstOrNull()
@@ -109,6 +145,11 @@ class Db(context: Context) : SQLiteOpenHelper(context, "linkora.db", null, 1) {
                     filePath = c.getString(c.getColumnIndexOrThrow("file_path")),
                     createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
                     error = c.getString(c.getColumnIndexOrThrow("error")),
+                    // Guarded (not OrThrow) so a pre-v2 row shape can never crash reads.
+                    favorite = c.getColumnIndex("favorite")
+                        .takeIf { it >= 0 }?.let { c.getInt(it) == 1 } ?: false,
+                    formatId = c.getColumnIndex("format_id")
+                        .takeIf { it >= 0 }?.let { c.getString(it) } ?: "",
                 )
             }
         }

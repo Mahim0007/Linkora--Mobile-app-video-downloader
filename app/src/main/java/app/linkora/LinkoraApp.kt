@@ -1,6 +1,7 @@
 package app.linkora
 
 import android.app.Application
+import app.linkora.crash.CrashReporter
 import app.linkora.data.Db
 import app.linkora.data.Prefs
 import app.linkora.download.DownloadEngine
@@ -17,11 +18,15 @@ class LinkoraApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        // First, so even a startup crash leaves a report for next launch.
+        CrashReporter.install(this)
         prefs = Prefs(this)
         db = Db(this)
         api = Api(prefs)
         engine = DownloadEngine(this, db, prefs, api)
         engine.restore()
+        // Upload any crash reports from previous runs (no-op in demo mode).
+        CrashReporter.uploadPending(this, api)
     }
 
     /** Bounded thumbnail cache: at most ~12% of app heap, so history

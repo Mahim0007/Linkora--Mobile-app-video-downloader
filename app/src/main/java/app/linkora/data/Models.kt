@@ -60,9 +60,29 @@ data class DownloadItem(
     val filePath: String?,
     val createdAt: Long,
     val error: String? = null,
+    val favorite: Boolean = false,
+    /** Server format_id chosen at enqueue time. Empty = "resolve the URL
+     *  again at transfer time and take the recommended format of [kind]"
+     *  (playlist items are queued this way, without resolving each first). */
+    val formatId: String = "",
 ) {
     val progress: Float
         get() = if (totalBytes > 0) (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
+}
+
+/**
+ * Client-side YouTube thumbnail, derived from the video id in the link.
+ * Used whenever the resolver returns no thumbnail (demo mode, or a
+ * server response with a missing/blank one) so the preview card is
+ * never a blank box. Handles youtu.be, watch, shorts, embed, live
+ * and /v/ links on any youtube.com subdomain. Null for non-YouTube
+ * links (other platforms keep their server-provided thumbnail).
+ */
+fun youtubeThumbnailUrl(url: String): String? {
+    val id = Regex(
+        """(?i)(?:youtu\.be/|youtube\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/|v/))([A-Za-z0-9_-]{6,20})"""
+    ).find(url)?.groupValues?.getOrNull(1) ?: return null
+    return "https://i.ytimg.com/vi/$id/hqdefault.jpg"
 }
 
 fun formatBytes(bytes: Long): String {

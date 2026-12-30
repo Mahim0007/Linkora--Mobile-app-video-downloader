@@ -12,8 +12,16 @@ android {
         applicationId = "app.linkora"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
+        versionCode = 3
         versionName = "1.0"
+        // Google sign-in (optional): set GOOGLE_CLIENT_ID env var or
+        // -PgoogleClientId=... to the OAuth *web* client ID (same value the
+        // server uses as GOOGLE_CLIENT_ID). Empty = button shows
+        // "coming soon" and no Google code path is reachable. See README.
+        val googleClientId = System.getenv("GOOGLE_CLIENT_ID")
+            ?: (findProperty("googleClientId") as String?)
+            ?: ""
+        buildConfigField("String", "GOOGLE_CLIENT_ID", "\"$googleClientId\"")
         // Only ship the ABIs real phones use -> smaller APK
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }
@@ -74,8 +82,13 @@ dependencies {
     // Player (hardware accelerated, low RAM)
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
+    // Background audio: MediaSessionService + media notification
+    // (lock-screen / headset controls). Same version as exoplayer/ui.
+    implementation("androidx.media3:media3-session:1.5.1")
     // Networking: streaming downloads, never whole file in RAM
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // Thumbnails with bounded memory cache
     implementation("io.coil-kt:coil-compose:2.7.0")
+    // JVM unit tests (CI: :app:testDebugUnitTest)
+    testImplementation("junit:junit:4.13.2")
 }
