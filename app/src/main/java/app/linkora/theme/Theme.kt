@@ -2,13 +2,21 @@ package app.linkora.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.googlefonts.Font
+import androidx.compose.ui.text.googlefonts.GoogleFont
+import app.linkora.R
 
 /** Design tokens from Kaiser's Figma design system (Studio Graphite + Warm Paper). */
 data class LinkoraColors(
@@ -59,8 +67,59 @@ val LightColors = LinkoraColors(
     isDark = false,
 )
 
-/** JetBrains Mono stand-in for meta/size labels until font files ship. */
-val MonoFont = FontFamily.Monospace
+/**
+ * Figma type system as downloadable Google Fonts (no APK size cost):
+ * Instrument Sans for UI text, JetBrains Mono for meta/size labels.
+ * Fonts are fetched asynchronously through Play services; until they
+ * arrive — and on devices without Play services — Compose falls back
+ * to the system sans/mono, so nothing blocks or breaks offline.
+ * Certificates: res/values/font_certs.xml (official compose-samples
+ * copy). Instrument Sans ships weights 400-700 on Google Fonts, so
+ * ExtraBold text matches to Bold instead of requesting a missing 800.
+ */
+@OptIn(ExperimentalTextApi::class)
+private val googleFontProvider = GoogleFont.Provider(
+    providerAuthority = "com.google.android.gms.fonts",
+    providerPackage = "com.google.android.gms",
+    certificates = R.array.com_google_android_gms_fonts_certs,
+)
+
+@OptIn(ExperimentalTextApi::class)
+val InstrumentSans = FontFamily(
+    Font(GoogleFont("Instrument Sans"), googleFontProvider, FontWeight.Normal),
+    Font(GoogleFont("Instrument Sans"), googleFontProvider, FontWeight.Medium),
+    Font(GoogleFont("Instrument Sans"), googleFontProvider, FontWeight.SemiBold),
+    Font(GoogleFont("Instrument Sans"), googleFontProvider, FontWeight.Bold),
+)
+
+/** JetBrains Mono for meta/size labels (MonoFont call sites). */
+@OptIn(ExperimentalTextApi::class)
+val MonoFont = FontFamily(
+    Font(GoogleFont("JetBrains Mono"), googleFontProvider, FontWeight.Normal),
+    Font(GoogleFont("JetBrains Mono"), googleFontProvider, FontWeight.Medium),
+    Font(GoogleFont("JetBrains Mono"), googleFontProvider, FontWeight.Bold),
+)
+
+/** Material typography with Instrument Sans on every style. */
+private val LinkoraTypography: Typography = Typography().let { base ->
+    Typography(
+        displayLarge = base.displayLarge.copy(fontFamily = InstrumentSans),
+        displayMedium = base.displayMedium.copy(fontFamily = InstrumentSans),
+        displaySmall = base.displaySmall.copy(fontFamily = InstrumentSans),
+        headlineLarge = base.headlineLarge.copy(fontFamily = InstrumentSans),
+        headlineMedium = base.headlineMedium.copy(fontFamily = InstrumentSans),
+        headlineSmall = base.headlineSmall.copy(fontFamily = InstrumentSans),
+        titleLarge = base.titleLarge.copy(fontFamily = InstrumentSans),
+        titleMedium = base.titleMedium.copy(fontFamily = InstrumentSans),
+        titleSmall = base.titleSmall.copy(fontFamily = InstrumentSans),
+        bodyLarge = base.bodyLarge.copy(fontFamily = InstrumentSans),
+        bodyMedium = base.bodyMedium.copy(fontFamily = InstrumentSans),
+        bodySmall = base.bodySmall.copy(fontFamily = InstrumentSans),
+        labelLarge = base.labelLarge.copy(fontFamily = InstrumentSans),
+        labelMedium = base.labelMedium.copy(fontFamily = InstrumentSans),
+        labelSmall = base.labelSmall.copy(fontFamily = InstrumentSans),
+    )
+}
 
 val LocalLinkoraColors = staticCompositionLocalOf { DarkColors }
 
@@ -82,7 +141,14 @@ fun LinkoraTheme(mode: ThemeMode, content: @Composable () -> Unit) {
         surface = colors.surface, onBackground = colors.ink, onSurface = colors.ink,
     )
     CompositionLocalProvider(LocalLinkoraColors provides colors) {
-        MaterialTheme(colorScheme = scheme, content = content)
+        MaterialTheme(colorScheme = scheme, typography = LinkoraTypography) {
+            // Most Text() call sites set size/weight but no family;
+            // this default style carries Instrument Sans into them
+            // (explicit fontFamily = MonoFont still wins where set).
+            ProvideTextStyle(TextStyle(fontFamily = InstrumentSans)) {
+                content()
+            }
+        }
     }
 }
 
