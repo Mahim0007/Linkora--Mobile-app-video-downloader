@@ -58,6 +58,7 @@ async def _run(args: list[str], timeout: int) -> tuple[int, bytes, bytes]:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
         _kill_group(process)
+        await process.wait()  # reap transport; else "Event loop is closed" leaks
         raise ResolveError("Timed out while contacting the platform.") from None
     return process.returncode or 0, stdout, stderr
 
@@ -391,6 +392,7 @@ async def download(
         await process.wait()
     except TimeoutError:
         _kill_group(process)
+        await process.wait()
         raise ResolveError("Download timed out.") from None
 
     if process.returncode != 0:
