@@ -8,7 +8,10 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -230,7 +233,25 @@ private fun VideoPlayerHost(
     DisposableEffect(item.id) {
         // Don't let background audio talk over the video.
         AudioController.pauseIfPlaying()
-        onDispose { player.release() }
+        // Video must never keep playing off-screen: pause as soon as
+        // the app leaves the foreground (Home button, app switch,
+        // screen off). No auto-resume - user taps play on return.
+        // Audio is different: it continues via PlaybackService.
+        val activity = context as? ComponentActivity
+        val observer = object : DefaultLifecycleObserver {
+            override fun onPause(owner: LifecycleOwner) { player.pause() }
+            override fun onStop(owner: LifecycleOwner) { player.pause() }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose {
+            activity?.lifecycle?.removeObserver(observer)
+            // Leaving the player screen (back / tab switch): stop the
+            // video completely, including its audio track.
+            player.pause()
+            player.stop()
+            player.clearMediaItems()
+            player.release()
+        }
     }
     PlayerContent(item, queue, player, onBack, onShare, onOpenWith, onNext, onExtractAudio)
 }
@@ -366,6 +387,7 @@ private fun PlayerContent(
                     }
                 },
                 update = { it.player = player },
+                onRelease = { it.player = null },
                 modifier = Modifier.fillMaxSize(),
             )
             if (showFsControls) {
@@ -485,6 +507,7 @@ private fun PlayerContent(
                         )
                     }
                 },
+                onRelease = { it.player = null },
                 modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                     .clickable { if (playing) player?.pause() else player?.play() }
                     .clip(RoundedCornerShape(20.dp)).background(Color.Black),
