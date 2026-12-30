@@ -68,6 +68,7 @@ import app.linkora.data.DownloadState
 import app.linkora.data.MediaKind
 import app.linkora.data.Platform
 import app.linkora.data.formatBytes
+import app.linkora.data.youtubeThumbnailUrl
 import app.linkora.theme.LocalLinkoraColors
 
 private enum class LibrarySort(val label: String) {
@@ -498,7 +499,7 @@ private fun ActiveDownloadCard(
             .clickable { onClick() }.padding(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Thumb(item.thumbnailUrl, item.kind, Modifier.size(52.dp))
+            Thumb(item.thumbnailUrl ?: youtubeThumbnailUrl(item.url), item.kind, Modifier.size(52.dp))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(item.title, color = c.ink, fontWeight = FontWeight.SemiBold,
@@ -712,7 +713,7 @@ private fun FileOptionsSheet(
     ) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Thumb(item.thumbnailUrl, item.kind, Modifier.size(54.dp))
+                Thumb(item.thumbnailUrl ?: youtubeThumbnailUrl(item.url), item.kind, Modifier.size(54.dp))
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(item.title, color = c.ink, fontWeight = FontWeight.Bold,
