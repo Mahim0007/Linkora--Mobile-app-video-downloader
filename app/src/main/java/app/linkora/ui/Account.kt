@@ -28,6 +28,8 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Person
@@ -69,11 +71,15 @@ import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
+import app.linkora.BuildConfig
 import app.linkora.data.Prefs
 import app.linkora.net.AccountActivity
 import app.linkora.net.ForgotResult
 import app.linkora.net.MeInfo
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import app.linkora.data.formatBytes
 import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.MonoFont
@@ -115,6 +121,7 @@ fun AuthScreen(
     var showConfirmPassword by remember { mutableStateOf(false) }
     var googleBusy by remember { mutableStateOf(false) }
     var googleError by remember { mutableStateOf<String?>(null) }
+    var appleMessage by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -203,14 +210,12 @@ fun AuthScreen(
                 color = c.ink, fontSize = 27.sp,
                 fontWeight = FontWeight.ExtraBold)
             Spacer(Modifier.height(8.dp))
+            // Figma S02 promises sync; Linkora has no cloud sync, so
+            // keep the same nouns with honest on-device wording.
             Text(
-                if (create)
-                    "One account for your devices and login activity. " +
-                        "Downloading works without an account too, and " +
-                        "history always stays on this phone."
-                else
-                    "Manage your signed-in devices and login activity. " +
-                        "Downloads and history always stay on this phone.",
+                "Saved links, history, and quality presets stay on " +
+                    "this device. Your account manages signed-in " +
+                    "devices and login activity.",
                 color = c.secondaryInk, fontSize = 14.5.sp)
             Spacer(Modifier.height(24.dp))
             Row(
@@ -262,7 +267,7 @@ fun AuthScreen(
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Password", color = c.ink, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                if (!create) Text("Forgot password?", color = c.accent, fontSize = 13.sp,
+                if (!create) Text("Forgot Password", color = c.accent, fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.clickable { showForgot = true }
                         .padding(4.dp))
@@ -342,6 +347,82 @@ fun AuthScreen(
                     enabled = formValid && !googleBusy,
                 ) { onAuth(create, email.trim(), password) }
             }
+            Spacer(Modifier.height(20.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f).height(1.dp).background(c.border))
+                Text("  or continue with  ", color = c.mutedInk, fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold)
+                Box(Modifier.weight(1f).height(1.dp).background(c.border))
+            }
+            Spacer(Modifier.height(20.dp))
+            // Google sign-in via Credential Manager, exchanged with the
+            // server at /api/auth/google. Needs BuildConfig.GOOGLE_CLIENT_ID
+            // (OAuth web client ID, see README); without it the tap
+            // explains the missing setup instead of faking success.
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(
+                    Modifier.weight(1f).height(56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(c.surface)
+                        .border(1.5.dp, c.border, RoundedCornerShape(16.dp))
+                        .clickable(enabled = !googleBusy && !busy) {
+                            appleMessage = null
+                            signInWithGoogle()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (googleBusy) {
+                        CircularProgressIndicator(
+                            color = c.accent, modifier = Modifier.size(24.dp))
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.size(26.dp).clip(CircleShape)
+                                    .background(Color.White)
+                                    .border(1.dp, c.border, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("G", color = Color(0xFF4285F4),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 15.sp)
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Text("Google", color = c.ink,
+                                fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
+                        }
+                    }
+                }
+                // Figma S02 shows Apple, but no Apple auth exists:
+                // tapping explains that instead of faking a login.
+                Box(
+                    Modifier.weight(1f).height(56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(c.surface)
+                        .border(1.5.dp, c.border, RoundedCornerShape(16.dp))
+                        .clickable {
+                            appleMessage = "Apple sign-in isn't available " +
+                                "yet. Use email or Google, or continue " +
+                                "as guest."
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Apple", color = c.ink,
+                        fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
+                }
+            }
+            if (googleError != null) {
+                Spacer(Modifier.height(12.dp))
+                Text(googleError!!, color = c.accent, fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold)
+            }
+            if (appleMessage != null) {
+                Spacer(Modifier.height(12.dp))
+                Text(appleMessage!!, color = c.secondaryInk, fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold)
+            }
             Spacer(Modifier.height(18.dp))
             Box(
                 Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(16.dp))
@@ -355,57 +436,6 @@ fun AuthScreen(
                     Text("Continue as guest", color = c.ink, fontWeight = FontWeight.Bold,
                         fontSize = 15.5.sp)
                 }
-            }
-            Spacer(Modifier.height(20.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.weight(1f).height(1.dp).background(c.border))
-                Text("  or  ", color = c.mutedInk, fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold)
-                Box(Modifier.weight(1f).height(1.dp).background(c.border))
-            }
-            Spacer(Modifier.height(20.dp))
-            // Google sign-in via Credential Manager, exchanged with the
-            // server at /api/auth/google. Needs BuildConfig.GOOGLE_CLIENT_ID
-            // (OAuth web client ID, see README); without it the tap
-            // explains the missing setup instead of faking success.
-            Box(
-                Modifier.fillMaxWidth().height(56.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(c.surface)
-                    .border(1.5.dp, c.border, RoundedCornerShape(16.dp))
-                    .clickable(enabled = !googleBusy && !busy) {
-                        signInWithGoogle()
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (googleBusy) {
-                    CircularProgressIndicator(
-                        color = c.accent, modifier = Modifier.size(24.dp))
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier.size(26.dp).clip(CircleShape)
-                                .background(Color.White)
-                                .border(1.dp, c.border, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("G", color = Color(0xFF4285F4),
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 15.sp)
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Text("Continue with Google", color = c.ink,
-                            fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
-                    }
-                }
-            }
-            if (googleError != null) {
-                Spacer(Modifier.height(12.dp))
-                Text(googleError!!, color = c.accent, fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(16.dp))
             Text(
@@ -467,6 +497,20 @@ fun ProfileScreen(
     var showDeleteAccount by remember { mutableStateOf(false) }
     var accountMessage by remember { mutableStateOf<String?>(null) }
     var resending by remember { mutableStateOf(false) }
+    var showGuestSwitch by remember { mutableStateOf(false) }
+    val profileContext = LocalContext.current
+    var cacheBytes by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(email) {
+        cacheBytes = withContext(Dispatchers.IO) {
+            fun dirSize(f: File?): Long = when {
+                f == null || !f.exists() -> 0L
+                f.isFile -> f.length()
+                else -> f.listFiles()?.sumOf { dirSize(it) } ?: 0L
+            }
+            dirSize(profileContext.cacheDir) +
+                dirSize(profileContext.externalCacheDir)
+        }
+    }
 
     // Older sessions may not know the verified flag yet: ask the server
     // before deciding whether to show the banner.
@@ -515,10 +559,13 @@ fun ProfileScreen(
                     Text("Browsing as guest", color = c.ink, fontWeight = FontWeight.ExtraBold,
                         fontSize = 20.sp)
                     Spacer(Modifier.height(8.dp))
+                    // Figma S04 promises sync on sign-in; there is
+                    // none, so say what an account actually adds.
                     Text(
-                        "Downloads and history stay on this phone. Sign in " +
-                            "only if you want device and login-activity " +
-                            "management — downloading works as guest.",
+                        "Downloads stay on this phone. Sign in for " +
+                            "device and login-activity management — " +
+                            "history, saved presets, and link queues " +
+                            "stay on this device either way.",
                         color = c.secondaryInk, fontSize = 14.sp,
                     )
                     Spacer(Modifier.height(20.dp))
@@ -544,13 +591,13 @@ fun ProfileScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            email.take(2).uppercase(), color = c.ink,
+                            profileInitials(email), color = c.ink,
                             fontWeight = FontWeight.ExtraBold, fontSize = 20.sp,
                         )
                     }
                     Spacer(Modifier.width(16.dp))
                     Column {
-                        Text(email.substringBefore("@"), color = c.ink,
+                        Text(profileDisplayName(email), color = c.ink,
                             fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         Text(email, color = c.secondaryInk, fontSize = 13.5.sp)
                         Text("History & files stay on this phone",
@@ -649,10 +696,29 @@ fun ProfileScreen(
                 MenuRow(Icons.Filled.Tune, "App settings", "Clipboard, quality, folder & theme") {
                     onSettings()
                 }
-                MenuRow(Icons.Filled.History, "Download history",
-                    "$savedCount videos & audio tracks") { onHistory() }
-                MenuRow(Icons.Filled.Storage, "Storage & cache",
-                    "${formatBytes(storageBytes)} saved on device") { onOpenStorage() }
+                if (email != null) {
+                    MenuRow(Icons.Filled.History, "Download history",
+                        "$savedCount videos & audio tracks") { onHistory() }
+                    MenuRow(Icons.Filled.Storage, "Storage & cache",
+                        when {
+                            cacheBytes == null -> "Calculating temporary cache…"
+                            cacheBytes == 0L -> "0 MB temporary cache"
+                            else -> "${formatBytes(cacheBytes!!)} temporary cache"
+                        }) { onOpenStorage() }
+                    MenuRow(Icons.Filled.PersonOutline, "Switch to guest mode",
+                        "Use Linkora without an account on this phone") {
+                        showGuestSwitch = true
+                    }
+                } else {
+                    MenuRow(Icons.Filled.Storage, "On-device storage",
+                        "$savedCount files · " +
+                            (if (storageBytes > 0) formatBytes(storageBytes)
+                             else "0 MB") + " saved locally") { onOpenStorage() }
+                    MenuRow(Icons.Filled.Language, "Supported platforms",
+                        "YouTube, Instagram, Facebook, X, Reddit") {
+                        onOpenInfo(InfoPage.ABOUT)
+                    }
+                }
             }
         }
         item {
@@ -721,6 +787,30 @@ fun ProfileScreen(
         }
     }
 
+    if (showGuestSwitch) {
+        AlertDialog(
+            onDismissRequest = { showGuestSwitch = false },
+            title = { Text("Switch to guest mode?") },
+            text = {
+                Text(
+                    "You will be signed out on this phone. Downloads " +
+                        "and history stay here, and you can sign in " +
+                        "again any time.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showGuestSwitch = false
+                    onSignOut()
+                }) { Text("Switch to guest") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGuestSwitch = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
     if (showVerify && onVerifyEmail != null) {
         VerifyEmailDialog(
             initialToken = verifyToken,
@@ -754,6 +844,27 @@ fun ProfileScreen(
                 onAccountDeleted()
             },
         )
+    }
+}
+
+/** "sheikh.mahim@x" -> "Sheikh Mahim"; falls back to the raw local part. */
+private fun profileDisplayName(email: String): String {
+    val local = email.substringBefore("@")
+    val words = local.split('.', '_', '-').filter { it.isNotBlank() }
+    if (words.isEmpty()) return local
+    return words.joinToString(" ") { w ->
+        w.replaceFirstChar { it.uppercase() }
+    }
+}
+
+/** Avatar initials: first letters of the first two name words. */
+private fun profileInitials(email: String): String {
+    val words = email.substringBefore("@")
+        .split('.', '_', '-').filter { it.isNotBlank() }
+    return when {
+        words.size >= 2 -> (words[0].take(1) + words[1].take(1)).uppercase()
+        words.size == 1 -> words[0].take(2).uppercase()
+        else -> "?"
     }
 }
 
@@ -946,7 +1057,8 @@ fun SettingsScreen(
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                "Linkora v1.0 · Studio Edition · History and files stay on this phone.",
+                "Linkora v${BuildConfig.VERSION_NAME} · Studio Edition · " +
+                    "History and files stay on this phone.",
                 color = c.mutedInk, fontSize = 12.5.sp,
             )
             Spacer(Modifier.height(28.dp))
