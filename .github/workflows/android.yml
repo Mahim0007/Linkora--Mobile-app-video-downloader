@@ -13,9 +13,9 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Build debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+        run: bash gradlew :app:assembleDebug --no-daemon
       - name: Build release APK
-        run: ./gradlew :app:assembleRelease --no-daemon
+        run: bash gradlew :app:assembleRelease --no-daemon
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
