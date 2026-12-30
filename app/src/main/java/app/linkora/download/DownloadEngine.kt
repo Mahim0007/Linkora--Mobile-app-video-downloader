@@ -50,6 +50,9 @@ class DownloadEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = mutableMapOf<Long, Job>()
     private val paused = mutableSetOf<Long>()
+    // Ids deleted while a transfer may still be unwinding: finish()
+    // checks this so a late completion cannot resurrect the file.
+    private val deleted = mutableSetOf<Long>()
 
     private val _items = MutableStateFlow<List<DownloadItem>>(emptyList())
     val items: StateFlow<List<DownloadItem>> = _items
@@ -175,11 +178,7 @@ class DownloadEngine(
         jobs[id]?.cancel()
         db.get(id)?.let {
             db.updateProgress(id, it.downloadedBytes, it.totalBytes, DownloadState.CANCELLED)
-            partFile(it).delete()
-            downloadDir().listFiles()?.filter { f ->
-                f.name.startsWith(safeName(it).substringBeforeLast('.') + ".") &&
-                    (f.name.endsWith(".part") || f.name.endsWith(".ytdl"))
-            }?.forEach { f -> f.delete() }
+            deletePartials(it)
         }
         refresh()
     }
@@ -192,15 +191,51 @@ class DownloadEngine(
      * the downloaded file stays in Downloads/Linkora on the device.
      */
     fun delete(item: DownloadItem, deleteFile: Boolean = true) {
-        clearStarting(item.id)
-        app.linkora.engine.OnDevice.cancel(item.id)
-        jobs[item.id]?.cancel()
+        val fresh = db.get(item.id) ?: item
+        deleted += fresh.id
+        clearStarting(fresh.id)
+        paused -= fresh.id
+        _speeds.update { it - fresh.id }
+        // Stop any running transfer first (paused items have none, but
+        // queued/downloading ones may); .part cleanup happens below.
+        app.linkora.engine.OnDevice.cancel(fresh.id)
+        jobs.remove(fresh.id)?.cancel()
+        // Incomplete downloads (paused/queued/failed) always lose
+        // their partial files: there is no finished file to keep,
+        // and leaving .part behind would orphan storage.
+        deletePartials(fresh)
         if (deleteFile) {
-            item.filePath?.let { runCatching { File(it).delete() } }
-            partFile(item).delete()
+            fresh.filePath?.let { runCatching { File(it).delete() } }
         }
-        db.delete(item.id)
+        db.delete(fresh.id)
         refresh()
+        // A transfer that was mid-write when cancelled can recreate a
+        // .part a moment later; sweep again shortly after, but only
+        // while the item is still gone from the database.
+        scope.launch {
+            delay(1_500)
+            if (db.get(fresh.id) == null) deletePartials(fresh)
+            delay(3_500)
+            if (db.get(fresh.id) == null) deletePartials(fresh)
+        }
+    }
+
+    /**
+     * Remove every partial/intermediate file for [item]: the server
+     * path's "<title>.<ext>.part" plus on-device yt-dlp variants
+     * "<title>-<id>.f137.mp4.part", ".ytdl" state files and unmerged
+     * stream files. The per-item "-<id>" suffix keeps same-title
+     * downloads from deleting each other's files.
+     */
+    private fun deletePartials(item: DownloadItem) {
+        runCatching { partFile(item).delete() }
+        val base = safeName(item).substringBeforeLast('.')
+        val ownPrefix = "$base-${item.id}."
+        downloadDir().listFiles()?.filter { f ->
+            (f.name.startsWith(ownPrefix)) ||
+                (f.name.startsWith("$base.") &&
+                    (f.name.endsWith(".part") || f.name.endsWith(".ytdl")))
+        }?.forEach { f -> runCatching { f.delete() } }
     }
 
     fun rename(id: Long, title: String) {
@@ -399,6 +434,11 @@ class DownloadEngine(
 
     private fun finish(item: DownloadItem, part: File, size: Long) {
         clearStarting(item.id)
+        if (item.id in deleted || db.get(item.id) == null) {
+            runCatching { part.delete() }
+            deletePartials(item)
+            return
+        }
         val dest = finalFile(item)
         if (!part.renameTo(dest)) {
             part.copyTo(dest, overwrite = true); part.delete()
