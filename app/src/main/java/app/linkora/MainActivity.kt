@@ -219,7 +219,10 @@ private fun LinkoraRoot(app: LinkoraApp, sharedLink: String?, onSharedConsumed: 
                 onBack = { screen = Screen.MAIN },
                 onSignIn = { screen = Screen.AUTH },
                 onSignOut = {
-                    app.prefs.signOut(); email = null
+                    // Revoke this device's session on the server too
+                    // (audit-logged), then clear local state.
+                    scope.launch { app.api.logout() }
+                    email = null
                 },
                 onSettings = { screen = Screen.SETTINGS },
                 onHistory = { screen = Screen.MAIN; tab = Tab.LIBRARY },
@@ -227,6 +230,8 @@ private fun LinkoraRoot(app: LinkoraApp, sharedLink: String?, onSharedConsumed: 
                     themeMode = if (themeMode == ThemeMode.DARK) ThemeMode.LIGHT else ThemeMode.DARK
                     app.prefs.themeMode = themeMode
                 },
+                loadActivity = { app.api.fetchAccountActivity() },
+                onRevokeSession = { sessionId -> app.api.revokeSession(sessionId) },
             )
             Screen.SETTINGS -> SettingsScreen(
                 prefs = app.prefs, themeMode = themeMode,

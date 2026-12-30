@@ -36,6 +36,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +52,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.linkora.data.Prefs
+import app.linkora.net.AccountActivity
+import kotlinx.coroutines.launch
 import app.linkora.data.formatBytes
 import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.ThemeMode
@@ -187,6 +190,8 @@ fun ProfileScreen(
     onSettings: () -> Unit,
     onHistory: () -> Unit,
     onToggleTheme: () -> Unit,
+    loadActivity: (suspend () -> AccountActivity?)? = null,
+    onRevokeSession: (suspend (String) -> Boolean)? = null,
 ) {
     val c = LocalLinkoraColors.current
     LazyColumn(
@@ -288,6 +293,11 @@ fun ProfileScreen(
                     "$savedCount videos & audio tracks") { onHistory() }
                 MenuRow(Icons.Filled.Storage, "Storage & cache",
                     "${formatBytes(storageBytes)} saved on device") { onHistory() }
+            }
+        }
+        if (email != null && loadActivity != null) {
+            item {
+                DevicesAndActivity(loadActivity, onRevokeSession)
             }
         }
         if (email != null) {
@@ -492,4 +502,146 @@ private fun CycleRow(title: String, subtitle: String, value: String, onClick: ()
         }
         Text(value, color = c.secondaryInk, fontWeight = FontWeight.Bold, fontSize = 13.sp)
     }
+}
+
+/** Signed-in devices + recent login activity, fetched from the server.
+ *  Demo mode / offline / no server -> a calm empty state, never an error. */
+@Composable
+private fun DevicesAndActivity(
+    loadActivity: suspend () -> AccountActivity?,
+    onRevokeSession: (suspend (String) -> Boolean)?,
+) {
+    val c = LocalLinkoraColors.current
+    var activity by remember { mutableStateOf<AccountActivity?>(null) }
+    var loaded by remember { mutableStateOf(false) }
+    var refreshKey by remember { mutableStateOf(0) }
+    var revoking by remember { mutableStateOf<String?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+
+    LaunchedEffect(refreshKey) {
+        activity = runCatching { loadActivity() }.getOrNull()
+        loaded = true
+    }
+
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(c.surface)
+            .border(1.dp, c.border, RoundedCornerShape(22.dp)).padding(18.dp),
+    ) {
+        Text("Devices & login activity", color = c.ink,
+            fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Spacer(Modifier.height(4.dp))
+        Text("You stay signed in on this phone until you log out.",
+            color = c.secondaryInk, fontSize = 12.5.sp)
+        Spacer(Modifier.height(12.dp))
+        when {
+            !loaded -> Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(color = c.accent,
+                    modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(10.dp))
+                Text("Loading devices…", color = c.secondaryInk, fontSize = 13.5.sp)
+            }
+            activity == null || (activity!!.sessions.isEmpty() &&
+                activity!!.events.isEmpty()) ->
+                Text(
+                    "Device activity will appear here once the Linkora " +
+                        "server is connected.",
+                    color = c.mutedInk, fontSize = 13.5.sp,
+                )
+            else -> {
+                val data = activity!!
+                if (data.sessions.isNotEmpty()) {
+                    Text("Signed-in devices (${data.sessions.size})",
+                        color = c.secondaryInk, fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp)
+                    Spacer(Modifier.height(8.dp))
+                    data.sessions.forEach { session ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(session.deviceName, color = c.ink,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.5.sp)
+                                    if (session.current) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("This device", color = c.success,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.5.sp)
+                                    }
+                                }
+                                Text(
+                                    listOf(
+                                        session.ip,
+                                        "last active " +
+                                            formatActivityTime(session.lastUsedAtSec),
+                                    ).filter { it.isNotBlank() }
+                                        .joinToString(" · "),
+                                    color = c.mutedInk, fontSize = 12.sp,
+                                )
+                            }
+                            if (!session.current && onRevokeSession != null) {
+                                Text(
+                                    if (revoking == session.sessionId)
+                                        "Logging out…" else "Log out",
+                                    color = c.accent, fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.clickable(
+                                        enabled = revoking == null,
+                                    ) {
+                                        revoking = session.sessionId
+                                        scope.launch {
+                                            runCatching {
+                                                onRevokeSession(session.sessionId)
+                                            }
+                                            revoking = null
+                                            refreshKey++
+                                        }
+                                    }.padding(6.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (data.events.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("Recent logins", color = c.secondaryInk,
+                        fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    Spacer(Modifier.height(8.dp))
+                    data.events.take(8).forEach { event ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(loginEventLabel(event.event), color = c.ink,
+                                fontSize = 13.5.sp, modifier = Modifier.weight(1f))
+                            Text(
+                                listOf(event.deviceName, event.ip,
+                                    formatActivityTime(event.createdAtSec))
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" · "),
+                                color = c.mutedInk, fontSize = 11.5.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun loginEventLabel(event: String): String = when (event) {
+    "login" -> "Signed in"
+    "register" -> "Account created"
+    "login_failed" -> "Failed sign-in"
+    "logout" -> "Signed out"
+    "refresh_reuse" -> "Session blocked (token reuse)"
+    else -> event
+}
+
+private fun formatActivityTime(epochSec: Long): String {
+    if (epochSec <= 0) return ""
+    return java.text.SimpleDateFormat("d MMM, h:mm a", java.util.Locale.US)
+        .format(java.util.Date(epochSec * 1000))
 }
