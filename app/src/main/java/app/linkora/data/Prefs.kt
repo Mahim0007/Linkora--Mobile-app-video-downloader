@@ -24,6 +24,11 @@ class Prefs(context: Context) {
             .getOrDefault(ThemeMode.DARK)
         set(v) = sp.edit().putString("theme", v.name).apply()
 
+    /** True once the first-launch onboarding has been finished or skipped. */
+    var onboardingDone: Boolean
+        get() = sp.getBoolean("onboarding_done", false)
+        set(v) = sp.edit().putBoolean("onboarding_done", v).apply()
+
     var clipboardDetect: Boolean
         get() = sp.getBoolean("clipboard", true)
         set(v) = sp.edit().putBoolean("clipboard", v).apply()
@@ -91,9 +96,22 @@ class Prefs(context: Context) {
     val isSignedIn: Boolean
         get() = userEmail != null && refreshToken != null
 
+    /** Email-verification flag from the login/register response or
+     *  GET /api/me. Null = unknown yet (older session); the profile then
+     *  refreshes it from the server before showing any banner. */
+    var emailVerified: Boolean?
+        get() = if (sp.contains("email_verified"))
+            sp.getBoolean("email_verified", false) else null
+        set(v) {
+            val e = sp.edit()
+            if (v == null) e.remove("email_verified")
+            else e.putBoolean("email_verified", v)
+            e.apply()
+        }
+
     fun signOut() {
         sp.edit().remove("email").remove("access").remove("refresh")
-            .remove("session_id").apply()
+            .remove("session_id").remove("email_verified").apply()
     }
 }
 

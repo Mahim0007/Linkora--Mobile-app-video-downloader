@@ -10,7 +10,10 @@ import app.linkora.data.DownloadState
 import app.linkora.data.FormatOption
 import app.linkora.data.Prefs
 import app.linkora.data.ResolvedMedia
+import app.linkora.data.MediaKind
+import app.linkora.data.Platform
 import app.linkora.net.Api
+import app.linkora.net.ResolveResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -92,6 +95,39 @@ class DownloadEngine(
             thumbnailUrl = media.thumbnailUrl, totalBytes = format.sizeBytes,
             downloadedBytes = 0, state = DownloadState.QUEUED, filePath = null,
             createdAt = System.currentTimeMillis(),
+            formatId = format.formatId,
+        )
+        val id = db.insert(item)
+        refresh()
+        DownloadService.start(context)
+        launch(id)
+        return id
+    }
+
+    /**
+     * Queue one playlist/search item by URL + chosen kind, without
+     * resolving it first. formatId stays empty, so [transfer] resolves
+     * the URL when its turn comes and takes the recommended format of
+     * [kind] (best video, or MP3 320 for audio). Bounded by the same
+     * queue semaphore as every other download.
+     */
+    fun enqueueByUrl(
+        url: String,
+        title: String,
+        author: String,
+        platform: Platform,
+        kind: MediaKind,
+        thumbnailUrl: String?,
+    ): Long {
+        val item = DownloadItem(
+            id = 0, url = url, title = title, author = author,
+            platform = platform, kind = kind,
+            formatLabel = if (kind == MediaKind.AUDIO) "MP3 · 320 kbps" else "Best video",
+            ext = if (kind == MediaKind.AUDIO) "mp3" else "mp4",
+            thumbnailUrl = thumbnailUrl, totalBytes = 0,
+            downloadedBytes = 0, state = DownloadState.QUEUED, filePath = null,
+            createdAt = System.currentTimeMillis(),
+            formatId = "",
         )
         val id = db.insert(item)
         refresh()
@@ -211,10 +247,27 @@ class DownloadEngine(
         db.updateProgress(id, item.downloadedBytes, item.totalBytes, DownloadState.DOWNLOADING)
         refresh()
 
-        val format = FormatOption(
-            formatId = "", kind = item.kind, label = item.formatLabel,
-            detail = "", sizeBytes = item.totalBytes, ext = item.ext,
-        )
+        // Playlist items are queued with no format_id: resolve the URL
+        // now (inside the bounded queue) and take the recommended
+        // format of the chosen kind. Single downloads already carry
+        // the format_id the user picked in the format sheet.
+        val format = if (item.formatId.isNotEmpty() || !api.hasServer) {
+            FormatOption(
+                formatId = item.formatId, kind = item.kind,
+                label = item.formatLabel, detail = "",
+                sizeBytes = item.totalBytes, ext = item.ext,
+            )
+        } else {
+            when (val r = api.resolve(item.url)) {
+                is ResolveResult.Ok -> r.media.formats
+                    .firstOrNull { it.kind == item.kind && it.recommended }
+                    ?: r.media.formats.firstOrNull { it.kind == item.kind }
+                    ?: throw IOException("No ${item.kind.name.lowercase()} format available for this link.")
+                is ResolveResult.Playlist ->
+                    throw IOException("This link is a playlist; pick items from it instead.")
+                is ResolveResult.Error -> throw IOException(r.message)
+            }
+        }
         val fileUrl = api.createJob(item.url, format)
 
         if (fileUrl.isEmpty()) {

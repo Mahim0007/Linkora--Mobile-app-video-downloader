@@ -73,10 +73,7 @@ class DownloadService : Service() {
     }
 
     private fun buildNotification(text: String, max: Int, progress: Int, indeterminate: Boolean): Notification {
-        val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val open = openLibraryIntent(this, 0)
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle("Linkora downloading")
@@ -95,8 +92,31 @@ class DownloadService : Service() {
 
     companion object {
         private const val CHANNEL = "downloads"
+        private const val DONE_CHANNEL = "downloads_done"
         private const val NOTIF_ID = 1001
         private const val DONE_ID = 1002
+
+        /** Extra MainActivity reads to open straight on the Library tab. */
+        const val EXTRA_OPEN_LIBRARY = "app.linkora.extra.OPEN_LIBRARY"
+
+        /**
+         * Tap target for download notifications: brings the existing
+         * MainActivity forward (CLEAR_TOP + SINGLE_TOP, so no duplicate
+         * activity even without a singleTop launchMode) and asks it to
+         * show the Library.
+         */
+        private fun openLibraryIntent(context: Context, requestCode: Int): PendingIntent {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                putExtra(EXTRA_OPEN_LIBRARY, true)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            return PendingIntent.getActivity(
+                context, requestCode, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
 
         fun start(context: Context) {
             val intent = Intent(context, DownloadService::class.java)
@@ -107,27 +127,36 @@ class DownloadService : Service() {
             }
         }
 
+        /** Creates both channels (quiet progress + completion alerts).
+         *  Safe to call repeatedly; existing channels are left as-is so
+         *  user-customized channel settings are never reset. */
         fun ensureChannel(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val nm = context.getSystemService(NotificationManager::class.java)
             if (nm.getNotificationChannel(CHANNEL) == null) {
                 nm.createNotificationChannel(
                     NotificationChannel(CHANNEL, "Downloads", NotificationManager.IMPORTANCE_LOW)
-                        .apply { description = "Download progress and completion" }
+                        .apply { description = "Download progress" }
+                )
+            }
+            if (nm.getNotificationChannel(DONE_CHANNEL) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        DONE_CHANNEL, "Download complete",
+                        NotificationManager.IMPORTANCE_DEFAULT,
+                    ).apply { description = "Alerts when a download finishes" }
                 )
             }
         }
 
         fun notifyComplete(context: Context, title: String) {
             ensureChannel(context)
-            val open = PendingIntent.getActivity(
-                context, 1, Intent(context, MainActivity::class.java),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            val notif = NotificationCompat.Builder(context, CHANNEL)
+            val open = openLibraryIntent(context, 1)
+            val notif = NotificationCompat.Builder(context, DONE_CHANNEL)
                 .setSmallIcon(R.drawable.ic_launcher)
                 .setContentTitle("Download complete")
                 .setContentText(title)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(title))
                 .setContentIntent(open)
                 .setAutoCancel(true)
                 .build()
