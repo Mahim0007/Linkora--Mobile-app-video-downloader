@@ -107,25 +107,24 @@ and verification codes cannot be emailed; a non-production server
 returns the code in the API response (`dev_*_token`) and the app
 prefills it, so the flow can be tested end to end.
 
-**Google sign-in.** The server endpoint (`POST /api/auth/google`) and
-the app's `Api.googleLogin(idToken)` are implemented; the button shows
-"Google sign-in coming soon" until configured. To enable:
+**Google sign-in.** Fully wired in the app (Credential Manager →
+`Api.googleLogin(idToken)` → server `POST /api/auth/google`, which
+verifies the ID token and creates/links the account). It only needs
+OAuth client IDs, which only the project owner can create; until then
+tapping "Continue with Google" explains the missing setup instead of
+faking success. To enable:
 
 1. In [Google Cloud Console](https://console.cloud.google.com/apis/credentials),
    create an OAuth consent screen and two OAuth client IDs:
    a **Web application** client (its ID is the audience the server
-   verifies) and an **Android** client (package `app.linkora` + your
-   signing certificate SHA-1).
+   verifies and the one the app requests tokens for) and an **Android**
+   client (package `app.linkora` + your signing certificate SHA-1 —
+   add both the debug and release keystore SHA-1 fingerprints).
 2. Server: set `GOOGLE_CLIENT_ID=<web client ID>`.
 3. App build: set env `GOOGLE_CLIENT_ID=<web client ID>` (or
-   `-PgoogleClientId=...`) so `BuildConfig.GOOGLE_CLIENT_ID` is filled.
-4. Add the Credential Manager dependency
-   (`androidx.credentials:credentials` +
-   `credentials-play-services-auth` + `googleid`) and call
-   `Api.googleLogin(idToken)` with the ID token it returns. This step
-   is intentionally not bundled yet: it adds Play-services weight to a
-   deliberately lean APK and cannot be tested without the client IDs
-   above.
+   `-PgoogleClientId=...`; in GitHub Actions, add it as a repository
+   variable/secret and pass it to the build step) so
+   `BuildConfig.GOOGLE_CLIENT_ID` is filled, then rebuild/re-release.
 
 **Push notifications (FCM).** Not bundled: no Firebase dependency in
 the app. The server already accepts device-token registration
