@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -85,6 +86,7 @@ fun PlayerScreen(
     queue: List<DownloadItem>,
     onBack: () -> Unit,
     onShare: (DownloadItem) -> Unit,
+    onOpenWith: (DownloadItem) -> Unit = {},
     onNext: (DownloadItem) -> Unit,
 ) {
     val c = LocalLinkoraColors.current
@@ -106,9 +108,9 @@ fun PlayerScreen(
     }
 
     if (item.kind == MediaKind.AUDIO) {
-        AudioPlayerHost(item, queue, onBack, onShare, onNext)
+        AudioPlayerHost(item, queue, onBack, onShare, onOpenWith, onNext)
     } else {
-        VideoPlayerHost(item, queue, onBack, onShare, onNext)
+        VideoPlayerHost(item, queue, onBack, onShare, onOpenWith, onNext)
     }
 }
 
@@ -118,6 +120,7 @@ private fun AudioPlayerHost(
     queue: List<DownloadItem>,
     onBack: () -> Unit,
     onShare: (DownloadItem) -> Unit,
+    onOpenWith: (DownloadItem) -> Unit = {},
     onNext: (DownloadItem) -> Unit,
 ) {
     val context = LocalContext.current
@@ -131,7 +134,7 @@ private fun AudioPlayerHost(
     LaunchedEffect(controller, item.id) {
         controller?.let { syncAudioQueue(it, item, queue) }
     }
-    PlayerContent(item, queue, controller, onBack, onShare, onNext)
+    PlayerContent(item, queue, controller, onBack, onShare, onOpenWith, onNext)
 }
 
 /** Point the service queue at [item] within the downloaded-audio list,
@@ -190,6 +193,7 @@ private fun VideoPlayerHost(
     queue: List<DownloadItem>,
     onBack: () -> Unit,
     onShare: (DownloadItem) -> Unit,
+    onOpenWith: (DownloadItem) -> Unit = {},
     onNext: (DownloadItem) -> Unit,
 ) {
     val context = LocalContext.current
@@ -205,7 +209,7 @@ private fun VideoPlayerHost(
         AudioController.pauseIfPlaying()
         onDispose { player.release() }
     }
-    PlayerContent(item, queue, player, onBack, onShare, onNext)
+    PlayerContent(item, queue, player, onBack, onShare, onOpenWith, onNext)
 }
 
 @Composable
@@ -215,6 +219,7 @@ private fun PlayerContent(
     player: Player?,
     onBack: () -> Unit,
     onShare: (DownloadItem) -> Unit,
+    onOpenWith: (DownloadItem) -> Unit = {},
     onNext: (DownloadItem) -> Unit,
 ) {
     val c = LocalLinkoraColors.current
@@ -463,10 +468,15 @@ private fun PlayerContent(
             }
             Box(
                 Modifier.weight(1f).height(54.dp).clip(RoundedCornerShape(16.dp))
-                    .background(c.raised),
+                    .background(c.raised).clickable { onOpenWith(item) },
                 contentAlignment = Alignment.Center,
             ) {
-                Text("Saved on device", color = c.secondaryInk, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.OpenInNew, null, tint = c.ink,
+                        modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Open with", color = c.ink, fontWeight = FontWeight.Bold)
+                }
             }
         }
         Spacer(Modifier.height(16.dp))
