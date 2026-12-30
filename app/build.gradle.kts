@@ -22,8 +22,9 @@ android {
             ?: (findProperty("googleClientId") as String?)
             ?: "482400356131-n6vgckr07cl6dtqjp25ei8csudbtfg0u.apps.googleusercontent.com"
         buildConfigField("String", "GOOGLE_CLIENT_ID", "\"$googleClientId\"")
-        // Only ship the ABIs real phones use -> smaller APK
-        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
+        // Ship arm64-v8a only (95%+ of Android phones) to cut bundled
+        // Python/yt-dlp/FFmpeg APK size nearly in half.
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     signingConfigs {
