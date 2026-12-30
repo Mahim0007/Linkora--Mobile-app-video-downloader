@@ -16,8 +16,8 @@ android {
         versionName = "1.0"
         // Google sign-in (optional): set GOOGLE_CLIENT_ID env var or
         // -PgoogleClientId=... to the OAuth *web* client ID (same value the
-        // server uses as GOOGLE_CLIENT_ID). Empty = button shows
-        // "coming soon" and no Google code path is reachable. See README.
+        // server uses as GOOGLE_CLIENT_ID). Empty = tapping the Google
+        // button explains the missing setup; no fake success. See README.
         val googleClientId = System.getenv("GOOGLE_CLIENT_ID")
             ?: (findProperty("googleClientId") as String?)
             ?: ""
@@ -89,6 +89,11 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // Thumbnails with bounded memory cache
     implementation("io.coil-kt:coil-compose:2.7.0")
+    // Google sign-in via Credential Manager (works API 24+ through
+    // Play services; guarded at runtime when unavailable)
+    implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     // JVM unit tests (CI: :app:testDebugUnitTest)
     testImplementation("junit:junit:4.13.2")
 }
