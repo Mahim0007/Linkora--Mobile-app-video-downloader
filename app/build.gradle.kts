@@ -12,8 +12,8 @@ android {
         applicationId = "app.linkora"
         minSdk = 24
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.1.2"
+        versionCode = 6
+        versionName = "1.2.0"
         // Google sign-in (optional): set GOOGLE_CLIENT_ID env var or
         // -PgoogleClientId=... to the OAuth *web* client ID (same value the
         // server uses as GOOGLE_CLIENT_ID). Empty = tapping the Google
@@ -60,6 +60,9 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
     packaging {
+        // youtubedl-android ships native python/ffmpeg binaries that
+        // must be extracted to disk to execute.
+        jniLibs.useLegacyPackaging = true
         resources.excludes += setOf(
             "/META-INF/{AL2.0,LGPL2.1}",
             "META-INF/DEPENDENCIES",
@@ -94,6 +97,10 @@ dependencies {
     implementation("androidx.credentials:credentials:1.3.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+    // On-device yt-dlp + FFmpeg engine (SnapTube-style, no server):
+    // resolves/downloads YouTube/Facebook/Instagram/X/Reddit on phone.
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
     // JVM unit tests (CI: :app:testDebugUnitTest)
     testImplementation("junit:junit:4.13.2")
 }
