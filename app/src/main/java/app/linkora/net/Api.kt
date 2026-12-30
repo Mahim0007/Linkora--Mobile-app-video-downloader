@@ -3,6 +3,8 @@ package app.linkora.net
 import app.linkora.data.FormatOption
 import app.linkora.data.MediaKind
 import app.linkora.data.Platform
+import android.os.Build
+import android.util.Base64
 import app.linkora.data.Prefs
 import app.linkora.data.ResolvedMedia
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +17,29 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+
+/** One signed-in device, from GET /api/me/sessions. */
+data class SessionInfo(
+    val sessionId: String,
+    val deviceName: String,
+    val ip: String,
+    val createdAtSec: Long,
+    val lastUsedAtSec: Long,
+    val current: Boolean,
+)
+
+/** One row of the user's own login history. */
+data class LoginEventInfo(
+    val event: String,
+    val deviceName: String,
+    val ip: String,
+    val createdAtSec: Long,
+)
+
+data class AccountActivity(
+    val sessions: List<SessionInfo>,
+    val events: List<LoginEventInfo>,
+)
 
 sealed class ResolveResult {
     data class Ok(val media: ResolvedMedia) : ResolveResult()
@@ -41,6 +66,99 @@ class Api(private val prefs: Prefs) {
     private fun base(): String =
         prefs.serverUrl.takeIf { it.startsWith("https://") } ?: ""
 
+    private data class HttpResult(val code: Int, val text: String) {
+        val isSuccessful: Boolean get() = code in 200..299
+    }
+
+    private val refreshLock = Any()
+
+    private fun executeOnce(request: Request): HttpResult =
+        http.newCall(request).execute().use { resp ->
+            HttpResult(resp.code, resp.body?.string().orEmpty())
+        }
+
+    /**
+     * Stay-logged-in core: run an authenticated request; on 401, exchange
+     * the saved refresh token for fresh tokens once and retry the original
+     * request once. Access tokens live ~15 min, refresh tokens ~30 days,
+     * so a login survives app restarts and weeks of use without the user
+     * ever seeing a sign-in screen again. If refresh fails (expired /
+     * revoked / device logged out elsewhere), the saved session is cleared.
+     */
+    private fun executeWithRefresh(build: (accessToken: String?) -> Request): HttpResult {
+        // Refresh proactively when the access token is already expired, so
+        // the request goes out as the signed-in user (higher limits, own
+        // job ownership) instead of silently degrading to guest.
+        val saved = prefs.accessToken
+        if (saved != null && isAccessTokenExpired(saved) &&
+            prefs.refreshToken != null && !refreshTokens(saved)
+        ) {
+            prefs.signOut()
+        }
+        val tokenUsed = prefs.accessToken
+        var result = executeOnce(build(tokenUsed))
+        if (result.code == 401 && prefs.refreshToken != null) {
+            if (refreshTokens(tokenUsed)) {
+                result = executeOnce(build(prefs.accessToken))
+            } else {
+                prefs.signOut()
+            }
+        }
+        return result
+    }
+
+    private fun isAccessTokenExpired(token: String): Boolean = try {
+        val payload = token.split(".").getOrNull(1) ?: return true
+        val json = JSONObject(
+            String(Base64.decode(payload + "=".repeat((4 - payload.length % 4) % 4),
+                    Base64.URL_SAFE), Charsets.UTF_8)
+        )
+        json.optLong("exp", 0) <= System.currentTimeMillis() / 1000 + 30
+    } catch (e: Exception) {
+        true
+    }
+
+    private fun refreshTokens(staleAccessToken: String?): Boolean {
+        synchronized(refreshLock) {
+            // Another thread may have refreshed while we waited.
+            val current = prefs.accessToken
+            if (current != null && current != staleAccessToken) return true
+            val refresh = prefs.refreshToken ?: return false
+            return try {
+                val body = JSONObject().put("refresh_token", refresh)
+                    .toString().toRequestBody("application/json".toMediaType())
+                val req = Request.Builder().url("${base()}/api/auth/refresh")
+                    .header("X-Device-Id", prefs.deviceId).post(body).build()
+                val result = executeOnce(req)
+                if (!result.isSuccessful) return false
+                val j = JSONObject(result.text)
+                val access = j.optString("access_token").ifEmpty { null }
+                val rotated = j.optString("refresh_token").ifEmpty { null }
+                if (access == null || rotated == null) return false
+                prefs.accessToken = access
+                prefs.refreshToken = rotated
+                j.optString("session_id").ifEmpty { null }
+                    ?.let { prefs.sessionId = it }
+                true
+            } catch (e: IOException) {
+                // Offline is not a logout: keep the saved session and let
+                // the caller surface the original 401 as a server error.
+                // Returning true would retry pointlessly, so report the
+                // refresh as handled only when tokens actually rotated;
+                // to avoid clearing the session offline we rethrow.
+                throw e
+            }
+        }
+    }
+
+    private fun authedBuilder(url: String, accessToken: String?): Request.Builder =
+        Request.Builder().url(url)
+            .header("X-Device-Id", prefs.deviceId)
+            .apply {
+                accessToken?.let { header("Authorization", "Bearer $it") }
+                prefs.sessionId?.let { header("X-Session-Id", it) }
+            }
+
     suspend fun resolve(url: String): ResolveResult = withContext(Dispatchers.IO) {
         val platform = Platform.fromUrl(url)
         if (platform == Platform.UNKNOWN) {
@@ -51,28 +169,25 @@ class Api(private val prefs: Prefs) {
         }
         if (base().isEmpty()) return@withContext ResolveResult.Ok(demoResolve(url, platform))
         try {
-            val body = JSONObject().put("url", url).toString()
-                .toRequestBody("application/json".toMediaType())
-            val req = Request.Builder().url("${base()}/api/resolve")
-                .header("X-Device-Id", prefs.deviceId)
-                .apply { prefs.accessToken?.let { header("Authorization", "Bearer $it") } }
-                .post(body).build()
-            http.newCall(req).execute().use { resp ->
-                val text = resp.body?.string().orEmpty()
-                when {
-                    resp.code == 429 || resp.code == 503 -> ResolveResult.Error(
-                        ResolveResult.Kind.SERVER_BUSY,
-                        "High extraction traffic at the moment. Your link is kept ready."
-                    )
-                    resp.code == 403 || resp.code == 404 -> ResolveResult.Error(
-                        ResolveResult.Kind.PRIVATE,
-                        "This video is private, age-locked, or removed by its creator."
-                    )
-                    !resp.isSuccessful -> ResolveResult.Error(
-                        ResolveResult.Kind.UNKNOWN, "Server error (${resp.code}). Try again."
-                    )
-                    else -> ResolveResult.Ok(parseResolved(url, platform, JSONObject(text)))
-                }
+            val bodyText = JSONObject().put("url", url).toString()
+            val resp = executeWithRefresh { token ->
+                authedBuilder("${base()}/api/resolve", token)
+                    .post(bodyText.toRequestBody("application/json".toMediaType()))
+                    .build()
+            }
+            when {
+                resp.code == 429 || resp.code == 503 -> ResolveResult.Error(
+                    ResolveResult.Kind.SERVER_BUSY,
+                    "High extraction traffic at the moment. Your link is kept ready."
+                )
+                resp.code == 403 || resp.code == 404 -> ResolveResult.Error(
+                    ResolveResult.Kind.PRIVATE,
+                    "This video is private, age-locked, or removed by its creator."
+                )
+                !resp.isSuccessful -> ResolveResult.Error(
+                    ResolveResult.Kind.UNKNOWN, "Server error (${resp.code}). Try again."
+                )
+                else -> ResolveResult.Ok(parseResolved(url, platform, JSONObject(resp.text)))
             }
         } catch (e: IOException) {
             ResolveResult.Error(
@@ -130,30 +245,30 @@ class Api(private val prefs: Prefs) {
      */
     suspend fun createJob(url: String, format: FormatOption): String = withContext(Dispatchers.IO) {
         if (base().isEmpty()) return@withContext "" // demo mode: engine simulates
-        fun authed(builder: Request.Builder): Request.Builder = builder
-            .header("X-Device-Id", prefs.deviceId)
-            .apply { prefs.accessToken?.let { header("Authorization", "Bearer $it") } }
-
-        val body = JSONObject()
+        val bodyText = JSONObject()
             .put("url", url).put("format_id", format.formatId)
             .put("kind", if (format.kind == MediaKind.AUDIO) "audio" else "video")
-            .toString().toRequestBody("application/json".toMediaType())
-        val jobId = http.newCall(
-            authed(Request.Builder().url("${base()}/api/jobs")).post(body).build()
-        ).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("Server busy or link rejected (${resp.code}).")
-            JSONObject(resp.body?.string().orEmpty()).optString("job_id")
+            .toString()
+        val created = executeWithRefresh { token ->
+            authedBuilder("${base()}/api/jobs", token)
+                .post(bodyText.toRequestBody("application/json".toMediaType()))
+                .build()
         }
+        if (!created.isSuccessful) {
+            throw IOException("Server busy or link rejected (${created.code}).")
+        }
+        val jobId = JSONObject(created.text).optString("job_id")
         if (jobId.isEmpty()) throw IOException("Server did not accept the download.")
 
         // Poll for up to ~30 minutes (large files queue server-side).
         repeat(360) {
-            val view = http.newCall(
-                authed(Request.Builder().url("${base()}/api/jobs/$jobId")).get().build()
-            ).execute().use { resp ->
-                if (!resp.isSuccessful) throw IOException("Lost track of the download (${resp.code}).")
-                JSONObject(resp.body?.string().orEmpty())
+            val polled = executeWithRefresh { token ->
+                authedBuilder("${base()}/api/jobs/$jobId", token).get().build()
             }
+            if (!polled.isSuccessful) {
+                throw IOException("Lost track of the download (${polled.code}).")
+            }
+            val view = JSONObject(polled.text)
             when (view.optString("status")) {
                 "ready" -> {
                     val path = view.optString("download_url")
@@ -179,6 +294,7 @@ class Api(private val prefs: Prefs) {
             }
             try {
                 val body = JSONObject().put("email", email).put("password", password)
+                    .put("device_name", deviceName())
                     .toString().toRequestBody("application/json".toMediaType())
                 val req = Request.Builder().url("${base()}/api/auth/$path")
                     .header("X-Device-Id", prefs.deviceId).post(body).build()
@@ -192,11 +308,94 @@ class Api(private val prefs: Prefs) {
                     val j = JSONObject(text)
                     prefs.accessToken = j.optString("access_token").ifEmpty { null }
                     prefs.refreshToken = j.optString("refresh_token").ifEmpty { null }
+                    prefs.sessionId = j.optString("session_id").ifEmpty { null }
                     prefs.userEmail = email
                     Result.success(email)
                 }
             } catch (e: IOException) {
                 Result.failure(IOException("No internet connection."))
+            }
+        }
+
+    private fun deviceName(): String =
+        listOf(Build.MANUFACTURER, Build.MODEL)
+            .map { it?.trim().orEmpty() }.filter { it.isNotEmpty() }
+            .distinct().joinToString(" ").ifEmpty { "Android device" }
+
+    /** Tell the server to revoke this device's session, then clear local
+     *  state. Local sign-out happens even if the server is unreachable. */
+    suspend fun logout() = withContext(Dispatchers.IO) {
+        val refresh = prefs.refreshToken
+        if (base().isNotEmpty() && refresh != null) {
+            runCatching {
+                val body = JSONObject().put("refresh_token", refresh)
+                    .toString().toRequestBody("application/json".toMediaType())
+                val req = Request.Builder().url("${base()}/api/auth/logout")
+                    .header("X-Device-Id", prefs.deviceId).post(body).build()
+                executeOnce(req)
+            }
+        }
+        prefs.signOut()
+    }
+
+    /** Signed-in devices + recent login activity for the profile screen.
+     *  Null in demo mode / signed out / on any failure (UI shows a calm
+     *  empty state instead of an error). */
+    suspend fun fetchAccountActivity(): AccountActivity? =
+        withContext(Dispatchers.IO) {
+            if (base().isEmpty() || !prefs.isSignedIn) return@withContext null
+            try {
+                val sessionsResp = executeWithRefresh { token ->
+                    authedBuilder("${base()}/api/me/sessions", token).get().build()
+                }
+                val historyResp = executeWithRefresh { token ->
+                    authedBuilder("${base()}/api/me/login-history?limit=20", token)
+                        .get().build()
+                }
+                if (!sessionsResp.isSuccessful || !historyResp.isSuccessful) {
+                    return@withContext null
+                }
+                val sessions = mutableListOf<SessionInfo>()
+                val sArr = JSONObject(sessionsResp.text).optJSONArray("sessions")
+                if (sArr != null) for (i in 0 until sArr.length()) {
+                    val o = sArr.getJSONObject(i)
+                    sessions += SessionInfo(
+                        sessionId = o.optString("session_id"),
+                        deviceName = o.optString("device_name").ifEmpty { "Unknown device" },
+                        ip = o.optString("ip"),
+                        createdAtSec = o.optLong("created_at", 0),
+                        lastUsedAtSec = o.optLong("last_used_at", 0),
+                        current = o.optBoolean("current"),
+                    )
+                }
+                val events = mutableListOf<LoginEventInfo>()
+                val eArr = JSONObject(historyResp.text).optJSONArray("events")
+                if (eArr != null) for (i in 0 until eArr.length()) {
+                    val o = eArr.getJSONObject(i)
+                    events += LoginEventInfo(
+                        event = o.optString("event"),
+                        deviceName = o.optString("device_name"),
+                        ip = o.optString("ip"),
+                        createdAtSec = o.optLong("created_at", 0),
+                    )
+                }
+                AccountActivity(sessions, events)
+            } catch (e: IOException) {
+                null
+            }
+        }
+
+    /** Log out another device signed in to this account. */
+    suspend fun revokeSession(sessionId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            if (base().isEmpty() || sessionId.isEmpty()) return@withContext false
+            try {
+                executeWithRefresh { token ->
+                    authedBuilder("${base()}/api/me/sessions/$sessionId", token)
+                        .delete().build()
+                }.isSuccessful
+            } catch (e: IOException) {
+                false
             }
         }
 

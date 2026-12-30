@@ -78,8 +78,22 @@ class Prefs(context: Context) {
         get() = TokenCrypto.decrypt(sp.getString("refresh", null))
         set(v) = sp.edit().putString("refresh", TokenCrypto.encrypt(v)).apply()
 
+    /** Server session (device) id for this phone; not a secret. Lets the
+     *  profile mark "this device" in the signed-in devices list. */
+    var sessionId: String?
+        get() = sp.getString("session_id", null)
+        set(v) = sp.edit().putString("session_id", v).apply()
+
+    /** True when a saved login exists. Tokens + email live in
+     *  SharedPreferences (tokens Keystore-encrypted), so the user stays
+     *  signed in across app restarts until they log out or the refresh
+     *  token expires/is revoked. */
+    val isSignedIn: Boolean
+        get() = userEmail != null && refreshToken != null
+
     fun signOut() {
-        sp.edit().remove("email").remove("access").remove("refresh").apply()
+        sp.edit().remove("email").remove("access").remove("refresh")
+            .remove("session_id").apply()
     }
 }
 
