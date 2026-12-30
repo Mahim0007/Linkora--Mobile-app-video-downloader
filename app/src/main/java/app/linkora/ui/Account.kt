@@ -94,8 +94,6 @@ fun AuthScreen(
     },
     /** BuildConfig.GOOGLE_CLIENT_ID; empty = Google sign-in not set up. */
     googleClientId: String = "",
-    hasServer: Boolean = true,
-    onClearError: () -> Unit = {},
     /** Exchange a Google ID token for a Linkora session; returns email. */
     onGoogleLogin: suspend (String) -> Result<String> = {
         Result.failure(IllegalStateException(
@@ -134,11 +132,6 @@ fun AuthScreen(
 
     fun signInWithGoogle() {
         if (googleBusy || busy) return
-        if (!hasServer) {
-            googleError = "Google sign-in needs the Linkora server. " +
-                "Set it in Settings → Server, or continue as guest."
-            return
-        }
         if (googleClientId.isBlank()) {
             // Honest state: no OAuth client ID baked into this build yet
             // (see README "Google sign-in"). Never fake a success.
@@ -227,12 +220,7 @@ fun AuthScreen(
                     Box(
                         Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(12.dp))
                             .background(if (sel) c.surface else Color.Transparent)
-                            .clickable {
-                                create = isCreate
-                                googleError = null
-                                notice = null
-                                onClearError()
-                            },
+                            .clickable { create = isCreate },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(label, fontWeight = FontWeight.Bold, fontSize = 14.5.sp,
@@ -927,31 +915,13 @@ fun SettingsScreen(
                 value = server,
                 onValueChange = { server = it; prefs.serverUrl = it },
                 singleLine = true,
-                placeholder = { Text("https://api.linkora.example (empty = demo mode)") },
+                placeholder = { Text("https://api.linkora.example (empty = on-device mode)") },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
             )
-            Spacer(Modifier.height(6.dp))
-            val trimmedServer = server.trim()
-            Text(
-                when {
-                    trimmedServer.isEmpty() ->
-                        "Demo mode: sample downloads work locally; set an HTTPS server URL for real links and accounts."
-                    trimmedServer.startsWith("https://") ->
-                        "Connected (HTTPS)."
-                    else ->
-                        "Server URL must start with https:// — staying in demo mode until valid."
-                },
-                color = when {
-                    trimmedServer.startsWith("https://") -> c.success
-                    trimmedServer.isNotEmpty() -> c.accent
-                    else -> c.mutedInk
-                },
-                fontSize = 12.5.sp,
-            )
             Spacer(Modifier.height(10.dp))
             Text(
-                "Linkora v${app.linkora.BuildConfig.VERSION_NAME} · Studio Edition · History and files stay on this phone.",
+                "Linkora v1.0 · Studio Edition · History and files stay on this phone.",
                 color = c.mutedInk, fontSize = 12.5.sp,
             )
             Spacer(Modifier.height(28.dp))
@@ -1146,16 +1116,10 @@ private fun DevicesAndActivity(
 
 private fun loginEventLabel(event: String): String = when (event) {
     "login" -> "Signed in"
-    "google_login" -> "Signed in with Google"
     "register" -> "Account created"
     "login_failed" -> "Failed sign-in"
     "logout" -> "Signed out"
     "refresh_reuse" -> "Session blocked (token reuse)"
-    "password_reset_requested" -> "Password reset requested"
-    "password_reset" -> "Password reset"
-    "password_changed" -> "Password changed"
-    "password_change_failed" -> "Password change failed"
-    "email_verified" -> "Email verified"
     else -> event
 }
 
