@@ -66,6 +66,7 @@ import app.linkora.data.MediaKind
 import app.linkora.data.Platform
 import app.linkora.data.ResolvedMedia
 import app.linkora.data.formatBytes
+import app.linkora.data.youtubeThumbnailUrl
 import app.linkora.data.formatDuration
 import app.linkora.net.PlaylistInfo
 import app.linkora.net.PlaylistItem
@@ -400,7 +401,7 @@ private fun MediaCard(
         }
         Spacer(Modifier.height(14.dp))
         Box {
-            Thumb(media.thumbnailUrl, MediaKind.VIDEO,
+            Thumb(media.thumbnailUrl ?: youtubeThumbnailUrl(media.url), MediaKind.VIDEO,
                 Modifier.fillMaxWidth().aspectRatio(16f / 9f), corner = 18)
             Box(
                 Modifier.align(Alignment.Center).size(58.dp).clip(CircleShape)
@@ -491,7 +492,7 @@ fun FormatSheet(
     ) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Thumb(media.thumbnailUrl, MediaKind.VIDEO, Modifier.size(64.dp, 44.dp), corner = 10)
+                Thumb(media.thumbnailUrl ?: youtubeThumbnailUrl(media.url), MediaKind.VIDEO, Modifier.size(64.dp, 44.dp), corner = 10)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(media.title, color = c.ink, fontWeight = FontWeight.Bold,
@@ -756,7 +757,7 @@ fun PlaylistSheet(
                                            else selected - index
                             },
                         )
-                        Thumb(entry.thumbnailUrl, MediaKind.VIDEO,
+                        Thumb(entry.thumbnailUrl ?: youtubeThumbnailUrl(entry.url), MediaKind.VIDEO,
                             Modifier.size(64.dp, 44.dp), corner = 10)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
@@ -801,7 +802,7 @@ private fun SearchResultRow(item: SearchItem, onClick: () -> Unit) {
             .clickable { onClick() }.padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Thumb(item.thumbnailUrl, MediaKind.VIDEO,
+        Thumb(item.thumbnailUrl ?: youtubeThumbnailUrl(item.url), MediaKind.VIDEO,
             Modifier.size(88.dp, 54.dp), corner = 12)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
