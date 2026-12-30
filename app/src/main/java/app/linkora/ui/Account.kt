@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,18 +25,23 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -53,6 +61,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.linkora.data.Prefs
 import app.linkora.net.AccountActivity
+import app.linkora.net.ForgotResult
+import app.linkora.net.MeInfo
 import kotlinx.coroutines.launch
 import app.linkora.data.formatBytes
 import app.linkora.theme.LocalLinkoraColors
@@ -65,9 +75,21 @@ fun AuthScreen(
     onGuest: () -> Unit,
     busy: Boolean,
     error: String?,
+    onForgotPassword: suspend (String) -> Result<ForgotResult> = {
+        Result.failure(IllegalStateException(
+            "Password reset needs the Linkora server."))
+    },
+    onResetPassword: suspend (String, String) -> Result<Unit> = { _, _ ->
+        Result.failure(IllegalStateException(
+            "Password reset needs the Linkora server."))
+    },
+    /** BuildConfig.GOOGLE_CLIENT_ID; empty = Google sign-in not set up. */
+    googleClientId: String = "",
 ) {
     val c = LocalLinkoraColors.current
     var create by remember { mutableStateOf(false) }
+    var showForgot by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
@@ -87,7 +109,9 @@ fun AuthScreen(
             Text("Sign in to your account", color = c.ink, fontSize = 27.sp,
                 fontWeight = FontWeight.ExtraBold)
             Spacer(Modifier.height(8.dp))
-            Text("Sync saved links, history, and quality presets across devices.",
+            Text(
+                "Manage your signed-in devices and login activity. " +
+                    "Downloads and history always stay on this phone.",
                 color = c.secondaryInk, fontSize = 14.5.sp)
             Spacer(Modifier.height(24.dp))
             Row(
@@ -121,7 +145,9 @@ fun AuthScreen(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Password", color = c.ink, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 if (!create) Text("Forgot password?", color = c.accent, fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold)
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { showForgot = true }
+                        .padding(4.dp))
             }
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
@@ -140,6 +166,11 @@ fun AuthScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
             )
+            if (notice != null) {
+                Spacer(Modifier.height(12.dp))
+                Text(notice!!, color = c.success, fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold)
+            }
             if (error != null) {
                 Spacer(Modifier.height(12.dp))
                 Text(error, color = c.accent, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
@@ -169,6 +200,36 @@ fun AuthScreen(
                         fontSize = 15.5.sp)
                 }
             }
+            Spacer(Modifier.height(14.dp))
+            // Google sign-in: the server endpoint + Api.googleLogin are
+            // ready, but the Credential Manager flow is only enabled once
+            // an OAuth client ID is configured (see README). Until then
+            // the button is honestly disabled — never a dead tap.
+            Box(
+                Modifier.fillMaxWidth().height(56.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .border(1.5.dp, c.border, RoundedCornerShape(16.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(24.dp).clip(CircleShape)
+                            .background(c.raised),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("G", color = c.secondaryInk,
+                            fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        if (googleClientId.isEmpty())
+                            "Google sign-in coming soon"
+                        else "Google sign-in — finishing setup",
+                        color = c.mutedInk, fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                    )
+                }
+            }
             Spacer(Modifier.height(16.dp))
             Text(
                 "No account required to download. History stays on this device.",
@@ -176,6 +237,21 @@ fun AuthScreen(
             )
             Spacer(Modifier.height(30.dp))
         }
+    }
+
+    if (showForgot) {
+        ForgotPasswordDialog(
+            initialEmail = email,
+            onForgotPassword = onForgotPassword,
+            onResetPassword = onResetPassword,
+            onDismiss = { showForgot = false },
+            onDone = {
+                showForgot = false
+                create = false
+                password = ""
+                notice = "Password reset. Sign in with your new password."
+            },
+        )
     }
 }
 
@@ -192,8 +268,38 @@ fun ProfileScreen(
     onToggleTheme: () -> Unit,
     loadActivity: (suspend () -> AccountActivity?)? = null,
     onRevokeSession: (suspend (String) -> Boolean)? = null,
+    onOpenStorage: () -> Unit = {},
+    onOpenInfo: (InfoPage) -> Unit = {},
+    emailVerified: Boolean? = null,
+    onRefreshMe: (suspend () -> MeInfo?)? = null,
+    onResendVerification: (suspend ((String) -> Unit) -> Result<Boolean>)? = null,
+    onVerifyEmail: (suspend (String) -> Result<Unit>)? = null,
+    onChangePassword: (suspend (String, String) -> Result<Unit>)? = null,
+    onDeleteAccount: (suspend (String) -> Result<Unit>)? = null,
+    onAccountDeleted: () -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var verified by remember(email, emailVerified) {
+        mutableStateOf(emailVerified)
+    }
+    var verifyMessage by remember { mutableStateOf<String?>(null) }
+    var verifyToken by remember { mutableStateOf("") }
+    var showVerify by remember { mutableStateOf(false) }
+    var showChangePassword by remember { mutableStateOf(false) }
+    var showDeleteAccount by remember { mutableStateOf(false) }
+    var accountMessage by remember { mutableStateOf<String?>(null) }
+    var resending by remember { mutableStateOf(false) }
+
+    // Older sessions may not know the verified flag yet: ask the server
+    // before deciding whether to show the banner.
+    LaunchedEffect(email) {
+        if (email != null && verified == null && onRefreshMe != null) {
+            runCatching { onRefreshMe() }.getOrNull()?.let {
+                verified = it.emailVerified
+            }
+        }
+    }
     LazyColumn(
         Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -233,8 +339,9 @@ fun ProfileScreen(
                         fontSize = 20.sp)
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Downloads stay on this phone. Sign in to sync history, " +
-                            "saved presets, and link queues.",
+                        "Downloads and history stay on this phone. Sign in " +
+                            "only if you want device and login-activity " +
+                            "management — downloading works as guest.",
                         color = c.secondaryInk, fontSize = 14.sp,
                     )
                     Spacer(Modifier.height(20.dp))
@@ -269,7 +376,8 @@ fun ProfileScreen(
                         Text(email.substringBefore("@"), color = c.ink,
                             fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         Text(email, color = c.secondaryInk, fontSize = 13.5.sp)
-                        Text("Synced across devices", color = c.success, fontSize = 12.5.sp,
+                        Text("History & files stay on this phone",
+                            color = c.secondaryInk, fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold)
                     }
                 }
@@ -278,6 +386,81 @@ fun ProfileScreen(
                     ProfileStat(Modifier.weight(1f), savedCount.toString(), "Saved files")
                     ProfileStat(Modifier.weight(1f), formatBytes(storageBytes), "Storage used")
                     ProfileStat(Modifier.weight(1f), "5", "Platforms")
+                }
+            }
+        }
+        if (email != null && verified == false) {
+            item {
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+                        .background(c.accentSoft)
+                        .border(1.dp, c.accent.copy(alpha = 0.5f),
+                            RoundedCornerShape(22.dp)).padding(18.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Email, null, tint = c.accent,
+                            modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text("Verify your email", color = c.ink,
+                            fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "We sent a verification code to $email. " +
+                            "Verifying protects account recovery.",
+                        color = c.secondaryInk, fontSize = 13.5.sp,
+                    )
+                    if (verifyMessage != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(verifyMessage!!, color = c.ink, fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            Modifier.weight(1f).height(48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(c.accent)
+                                .clickable(enabled = !resending &&
+                                    onResendVerification != null) {
+                                    resending = true; verifyMessage = null
+                                    scope.launch {
+                                        onResendVerification!! { devToken ->
+                                            // Non-production server only.
+                                            verifyToken = devToken
+                                        }.onSuccess { nowVerified ->
+                                            verified = nowVerified
+                                            verifyMessage = if (nowVerified)
+                                                "Your email is verified."
+                                            else "Code sent. Check your email, " +
+                                                "then tap Enter code."
+                                        }.onFailure {
+                                            verifyMessage = it.message
+                                        }
+                                        resending = false
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(if (resending) "Sending…" else "Resend code",
+                                color = c.onAccent, fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp)
+                        }
+                        Box(
+                            Modifier.weight(1f).height(48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(c.surface)
+                                .border(1.dp, c.border,
+                                    RoundedCornerShape(14.dp))
+                                .clickable(enabled = onVerifyEmail != null) {
+                                    showVerify = true
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("Enter code", color = c.ink,
+                                fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        }
+                    }
                 }
             }
         }
@@ -292,12 +475,54 @@ fun ProfileScreen(
                 MenuRow(Icons.Filled.History, "Download history",
                     "$savedCount videos & audio tracks") { onHistory() }
                 MenuRow(Icons.Filled.Storage, "Storage & cache",
-                    "${formatBytes(storageBytes)} saved on device") { onHistory() }
+                    "${formatBytes(storageBytes)} saved on device") { onOpenStorage() }
+            }
+        }
+        item {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(c.surface)
+                    .border(1.dp, c.border, RoundedCornerShape(22.dp)).padding(vertical = 6.dp),
+            ) {
+                InfoPage.entries.forEach { page ->
+                    MenuRow(infoPageIcon(page), page.title, page.subtitle) {
+                        onOpenInfo(page)
+                    }
+                }
             }
         }
         if (email != null && loadActivity != null) {
             item {
                 DevicesAndActivity(loadActivity, onRevokeSession)
+            }
+        }
+        if (email != null &&
+            (onChangePassword != null || onDeleteAccount != null)
+        ) {
+            item {
+                if (accountMessage != null) {
+                    Text(accountMessage!!, color = c.success, fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(10.dp))
+                }
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.border, RoundedCornerShape(22.dp))
+                        .padding(vertical = 6.dp),
+                ) {
+                    if (onChangePassword != null) {
+                        MenuRow(Icons.Filled.Lock, "Change password",
+                            "Other devices will be logged out") {
+                            showChangePassword = true
+                        }
+                    }
+                    if (onDeleteAccount != null) {
+                        MenuRow(Icons.Filled.Delete, "Delete account",
+                            "Permanent · downloads on this phone stay") {
+                            showDeleteAccount = true
+                        }
+                    }
+                }
             }
         }
         if (email != null) {
@@ -317,6 +542,41 @@ fun ProfileScreen(
                 Spacer(Modifier.height(20.dp))
             }
         }
+    }
+
+    if (showVerify && onVerifyEmail != null) {
+        VerifyEmailDialog(
+            initialToken = verifyToken,
+            onVerifyEmail = onVerifyEmail,
+            onDismiss = { showVerify = false },
+            onDone = {
+                showVerify = false
+                verified = true
+                verifyMessage = null
+                accountMessage = "Email verified. Thank you!"
+            },
+        )
+    }
+    if (showChangePassword && onChangePassword != null) {
+        ChangePasswordDialog(
+            onChangePassword = onChangePassword,
+            onDismiss = { showChangePassword = false },
+            onDone = {
+                showChangePassword = false
+                accountMessage =
+                    "Password changed. Other devices were logged out."
+            },
+        )
+    }
+    if (showDeleteAccount && onDeleteAccount != null) {
+        DeleteAccountDialog(
+            onDeleteAccount = onDeleteAccount,
+            onDismiss = { showDeleteAccount = false },
+            onDeleted = {
+                showDeleteAccount = false
+                onAccountDeleted()
+            },
+        )
     }
 }
 
@@ -360,8 +620,12 @@ fun SettingsScreen(
     themeMode: ThemeMode,
     onThemeChange: (ThemeMode) -> Unit,
     onBack: () -> Unit,
+    onOpenStorage: () -> Unit = {},
+    onOpenInfo: (InfoPage) -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
+    val context = LocalContext.current
+    var showFolderPath by remember { mutableStateOf(false) }
     var clipboard by remember { mutableStateOf(prefs.clipboardDetect) }
     var notify by remember { mutableStateOf(prefs.notifyComplete) }
     var wifiOnly by remember { mutableStateOf(prefs.wifiOnly) }
@@ -407,7 +671,10 @@ fun SettingsScreen(
                     }
                     prefs.defaultAudio = audio
                 }
-                CycleRow("Download folder", "On-device save path", "/Downloads/Linkora") {}
+                CycleRow("Download folder", "Linkora's folder on this phone · tap for path",
+                    "Linkora") { showFolderPath = true }
+                MenuRow(Icons.Filled.Storage, "Storage & cache",
+                    "Downloads size, clear cache or history") { onOpenStorage() }
             }
         }
         item {
@@ -452,6 +719,21 @@ fun SettingsScreen(
             }
         }
         item {
+            Text("About & legal", color = c.secondaryInk, fontWeight = FontWeight.Bold,
+                fontSize = 13.5.sp)
+            Spacer(Modifier.height(8.dp))
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(c.surface)
+                    .border(1.dp, c.border, RoundedCornerShape(22.dp)).padding(vertical = 6.dp),
+            ) {
+                InfoPage.entries.forEach { page ->
+                    MenuRow(infoPageIcon(page), page.title, page.subtitle) {
+                        onOpenInfo(page)
+                    }
+                }
+            }
+        }
+        item {
             Text("Server", color = c.secondaryInk, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
@@ -469,6 +751,32 @@ fun SettingsScreen(
             )
             Spacer(Modifier.height(28.dp))
         }
+    }
+
+    if (showFolderPath) {
+        AlertDialog(
+            onDismissRequest = { showFolderPath = false },
+            title = { Text("Download folder") },
+            text = {
+                Column {
+                    Text(
+                        downloadFolderPath(context),
+                        color = c.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Downloads are saved in Linkora's private app folder " +
+                            "on this phone and listed in the Library, where " +
+                            "you can play or share them. Uninstalling Linkora " +
+                            "removes this folder and its files.",
+                        color = c.secondaryInk, fontSize = 13.5.sp,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showFolderPath = false }) { Text("Done") }
+            },
+        )
     }
 }
 
@@ -644,4 +952,364 @@ private fun formatActivityTime(epochSec: Long): String {
     if (epochSec <= 0) return ""
     return java.text.SimpleDateFormat("d MMM, h:mm a", java.util.Locale.US)
         .format(java.util.Date(epochSec * 1000))
+}
+
+@Composable
+private fun PasswordField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+) {
+    val c = LocalLinkoraColors.current
+    var show by remember { mutableStateOf(false) }
+    Text(label, color = c.ink, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = value, onValueChange = onValueChange, singleLine = true,
+        placeholder = { Text("••••••••••") },
+        visualTransformation = if (show) VisualTransformation.None
+                               else PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        trailingIcon = {
+            Icon(
+                if (show) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                contentDescription = "Show password", tint = c.secondaryInk,
+                modifier = Modifier.clickable { show = !show },
+            )
+        },
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+    )
+}
+
+/**
+ * Forgot-password flow: email → generic "code sent if an account
+ * exists" → reset code + new password → back to sign in. The server
+ * never confirms whether the email has an account, and neither do we.
+ * A dev token (non-production server only) prefills the code field so
+ * the flow can be tested before SMTP is configured.
+ */
+@Composable
+private fun ForgotPasswordDialog(
+    initialEmail: String,
+    onForgotPassword: suspend (String) -> Result<app.linkora.net.ForgotResult>,
+    onResetPassword: suspend (String, String) -> Result<Unit>,
+    onDismiss: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val c = LocalLinkoraColors.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var email by remember { mutableStateOf(initialEmail) }
+    var sentMessage by remember { mutableStateOf<String?>(null) }
+    var devToken by remember { mutableStateOf<String?>(null) }
+    var token by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val sent = sentMessage != null
+    val canSubmit = if (!sent) {
+        email.contains("@")
+    } else {
+        token.isNotBlank() && newPassword.length >= 10 &&
+            newPassword == confirmPassword
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Reset your password") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (!sent) {
+                    Text(
+                        "Enter your account email. If an account exists, " +
+                            "we'll email you a reset code.",
+                        color = c.secondaryInk, fontSize = 14.sp,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text("Email", color = c.ink, fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = email, onValueChange = { email = it },
+                        singleLine = true,
+                        placeholder = { Text("you@example.com") },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Email),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                    )
+                } else {
+                    Text(sentMessage!!, color = c.secondaryInk, fontSize = 14.sp)
+                    if (devToken != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Dev server: code prefilled (in production it " +
+                                "arrives by email only).",
+                            color = c.mutedInk, fontSize = 12.5.sp,
+                        )
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text("Reset code", color = c.ink,
+                        fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = token, onValueChange = { token = it },
+                        singleLine = true,
+                        placeholder = { Text("Paste the code from your email") },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    PasswordField("New password (at least 10 characters)",
+                        newPassword) { newPassword = it }
+                    Spacer(Modifier.height(14.dp))
+                    PasswordField("Confirm new password", confirmPassword) {
+                        confirmPassword = it
+                    }
+                    if (confirmPassword.isNotEmpty() &&
+                        newPassword != confirmPassword
+                    ) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("Passwords don't match yet.", color = c.accent,
+                            fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                if (error != null) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(error!!, color = c.accent, fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold)
+                }
+                if (busy) {
+                    Spacer(Modifier.height(16.dp))
+                    CircularProgressIndicator(color = c.accent,
+                        modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = canSubmit && !busy,
+                onClick = {
+                    busy = true; error = null
+                    scope.launch {
+                        if (!sent) {
+                            onForgotPassword(email.trim())
+                                .onSuccess { result ->
+                                    sentMessage = result.message
+                                    devToken = result.devToken
+                                    result.devToken?.let { token = it }
+                                }
+                                .onFailure { error = it.message }
+                        } else {
+                            onResetPassword(token.trim(), newPassword)
+                                .onSuccess { onDone() }
+                                .onFailure { error = it.message }
+                        }
+                        busy = false
+                    }
+                },
+            ) { Text(if (sent) "Reset password" else "Send reset code") }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun ChangePasswordDialog(
+    onChangePassword: suspend (String, String) -> Result<Unit>,
+    onDismiss: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val c = LocalLinkoraColors.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var current by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val canSubmit = current.isNotEmpty() && newPassword.length >= 10 &&
+        newPassword == confirmPassword && newPassword != current
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Change password") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "Other signed-in devices will be logged out. " +
+                        "This phone stays signed in.",
+                    color = c.secondaryInk, fontSize = 14.sp,
+                )
+                Spacer(Modifier.height(16.dp))
+                PasswordField("Current password", current) { current = it }
+                Spacer(Modifier.height(14.dp))
+                PasswordField("New password (at least 10 characters)",
+                    newPassword) { newPassword = it }
+                Spacer(Modifier.height(14.dp))
+                PasswordField("Confirm new password", confirmPassword) {
+                    confirmPassword = it
+                }
+                if (confirmPassword.isNotEmpty() &&
+                    newPassword != confirmPassword
+                ) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Passwords don't match yet.", color = c.accent,
+                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                if (error != null) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(error!!, color = c.accent, fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold)
+                }
+                if (busy) {
+                    Spacer(Modifier.height(16.dp))
+                    CircularProgressIndicator(color = c.accent,
+                        modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = canSubmit && !busy,
+                onClick = {
+                    busy = true; error = null
+                    scope.launch {
+                        onChangePassword(current, newPassword)
+                            .onSuccess { onDone() }
+                            .onFailure { error = it.message }
+                        busy = false
+                    }
+                },
+            ) { Text("Change password") }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun DeleteAccountDialog(
+    onDeleteAccount: suspend (String) -> Result<Unit>,
+    onDismiss: () -> Unit,
+    onDeleted: () -> Unit,
+) {
+    val c = LocalLinkoraColors.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var password by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Delete your account?") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "This permanently deletes your Linkora account and " +
+                        "signs out every device. It cannot be undone.\n\n" +
+                        "Downloads and history on this phone are not " +
+                        "deleted — they stay in your Library and keep " +
+                        "working as guest.",
+                    color = c.secondaryInk, fontSize = 14.sp,
+                )
+                Spacer(Modifier.height(16.dp))
+                PasswordField("Enter your password to confirm", password) {
+                    password = it
+                }
+                if (error != null) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(error!!, color = c.accent, fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold)
+                }
+                if (busy) {
+                    Spacer(Modifier.height(16.dp))
+                    CircularProgressIndicator(color = c.accent,
+                        modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = password.isNotEmpty() && !busy,
+                onClick = {
+                    busy = true; error = null
+                    scope.launch {
+                        onDeleteAccount(password)
+                            .onSuccess { onDeleted() }
+                            .onFailure { error = it.message }
+                        busy = false
+                    }
+                },
+            ) { Text("Delete account", color = c.accent) }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun VerifyEmailDialog(
+    initialToken: String,
+    onVerifyEmail: suspend (String) -> Result<Unit>,
+    onDismiss: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val c = LocalLinkoraColors.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var token by remember(initialToken) { mutableStateOf(initialToken) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Verify your email") },
+        text = {
+            Column {
+                Text(
+                    "Paste the verification code from your email.",
+                    color = c.secondaryInk, fontSize = 14.sp,
+                )
+                Spacer(Modifier.height(16.dp))
+                OutlinedTextField(
+                    value = token, onValueChange = { token = it },
+                    singleLine = true,
+                    placeholder = { Text("Verification code") },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                )
+                if (error != null) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(error!!, color = c.accent, fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold)
+                }
+                if (busy) {
+                    Spacer(Modifier.height(16.dp))
+                    CircularProgressIndicator(color = c.accent,
+                        modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = token.isNotBlank() && !busy,
+                onClick = {
+                    busy = true; error = null
+                    scope.launch {
+                        onVerifyEmail(token.trim())
+                            .onSuccess { onDone() }
+                            .onFailure { error = it.message }
+                        busy = false
+                    }
+                },
+            ) { Text("Verify") }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
