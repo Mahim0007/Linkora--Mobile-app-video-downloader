@@ -1,5 +1,6 @@
 package app.linkora.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -105,6 +106,17 @@ fun LibraryScreen(
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var confirmDeleteSelected by remember { mutableStateOf(false) }
     var confirmDeleteItem by remember { mutableStateOf<DownloadItem?>(null) }
+
+    // Back steps out of transient modes before leaving the tab:
+    // sort dropdown -> selection mode -> search query. Sheets and
+    // dialogs above handle their own back first.
+    BackHandler(enabled = sortOpen || selecting || query.isNotEmpty()) {
+        when {
+            sortOpen -> sortOpen = false
+            selecting -> { selecting = false; selectedIds = emptySet() }
+            else -> query = ""
+        }
+    }
 
     // Keep selection honest as items change underneath (download finishes,
     // item deleted elsewhere); leave select mode when nothing is saved.
