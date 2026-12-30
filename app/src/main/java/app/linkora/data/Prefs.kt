@@ -49,6 +49,10 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("notify", true)
         set(v) = sp.edit().putBoolean("notify", v).apply()
 
+    var queueAlerts: Boolean
+        get() = sp.getBoolean("queue_alerts", true)
+        set(v) = sp.edit().putBoolean("queue_alerts", v).apply()
+
     var wifiOnly: Boolean
         get() = sp.getBoolean("wifi_only", false)
         set(v) = sp.edit().putBoolean("wifi_only", v).apply()
