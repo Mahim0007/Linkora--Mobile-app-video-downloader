@@ -4,15 +4,21 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 import app.linkora.MainActivity
+import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 
 /**
@@ -55,6 +61,7 @@ class PlaybackService : MediaSessionService() {
         )
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(openApp)
+            .setCallback(StopCallback())
             .build()
     }
 
@@ -62,16 +69,78 @@ class PlaybackService : MediaSessionService() {
         controllerInfo: MediaSession.ControllerInfo,
     ): MediaSession? = mediaSession
 
-    /** Swiping the app away stops playback only if it was paused or
-     *  empty; music that is playing keeps going in the background. */
+    /** Swiping the app away: audio that is playing keeps going in the
+     *  background (stoppable from the notification Stop button);
+     *  paused/empty playback stops and the notification goes away.
+     *  Video never reaches this service, so it can never continue. */
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
         if (player == null || !player.playWhenReady ||
             player.mediaItemCount == 0
         ) {
+            player?.stop()
+            player?.clearMediaItems()
             stopSelf()
         }
         super.onTaskRemoved(rootIntent)
+    }
+
+    /**
+     * Adds a Stop button to the media notification (next to
+     * play/pause/next/previous). Stop fully ends playback, clears the
+     * queue, removes the notification and stops the service - so
+     * background audio is always stoppable without reopening the app.
+     * Pausing also makes the notification swipe-dismissable.
+     */
+    @OptIn(UnstableApi::class)
+    private inner class StopCallback : MediaSession.Callback {
+        private val stopCommand =
+            SessionCommand(ACTION_STOP, Bundle.EMPTY)
+        private val stopButton = CommandButton.Builder(CommandButton.ICON_STOP)
+            .setDisplayName("Stop")
+            .setSessionCommand(stopCommand)
+            .build()
+
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult {
+            if (!session.isMediaNotificationController(controller)) {
+                return MediaSession.ConnectionResult
+                    .AcceptedResultBuilder(session).build()
+            }
+            val commands = MediaSession.ConnectionResult
+                .DEFAULT_SESSION_COMMANDS.buildUpon()
+                .add(stopCommand)
+                .build()
+            return MediaSession.ConnectionResult
+                .AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(commands)
+                .setCustomLayout(listOf(stopButton))
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == ACTION_STOP) {
+                session.player.pause()
+                session.player.stop()
+                session.player.clearMediaItems()
+                stopSelf()
+                return Futures.immediateFuture(
+                    SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            return Futures.immediateFuture(
+                SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
+        }
+    }
+
+    private companion object {
+        const val ACTION_STOP = "app.linkora.action.STOP_PLAYBACK"
     }
 
     override fun onDestroy() {
@@ -138,24 +207,6 @@ object AudioController {
     fun pauseIfPlaying() {
         cached?.takeIf { it.isConnected }?.let {
             if (it.isPlaying) it.pause()
-        }
-    }
-
-    /** Stop background playback if the user deletes the active audio file. */
-    fun stopIfPlayingId(id: Long) {
-        cached?.takeIf { it.isConnected }?.let { ctrl ->
-            if (ctrl.currentMediaItem?.mediaId == id.toString()) {
-                ctrl.stop()
-                ctrl.clearMediaItems()
-            }
-        }
-    }
-
-    /** Stop background playback when all downloads are deleted. */
-    fun stopAll() {
-        cached?.takeIf { it.isConnected }?.let { ctrl ->
-            ctrl.stop()
-            ctrl.clearMediaItems()
         }
     }
 }
