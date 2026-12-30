@@ -1,7 +1,10 @@
 package app.linkora.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MusicNote
@@ -100,18 +104,21 @@ fun Thumb(url: String?, kind: MediaKind, modifier: Modifier = Modifier, corner: 
             .background(Brush.linearGradient(listOf(c.raised, c.subtle))),
         contentAlignment = Alignment.Center,
     ) {
-        if (!url.isNullOrEmpty()) {
+        if (!url.isNullOrBlank()) {
+            // Coil loads the (https) thumbnail; the placeholder icon is
+            // only for when there is no image at all, never overlaid.
             AsyncImage(
                 model = url, contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize(),
             )
+        } else {
+            Icon(
+                if (kind == MediaKind.AUDIO) Icons.Filled.MusicNote else Icons.Filled.PlayArrow,
+                contentDescription = null, tint = c.secondaryInk,
+                modifier = Modifier.size(26.dp),
+            )
         }
-        Icon(
-            if (kind == MediaKind.AUDIO) Icons.Filled.MusicNote else Icons.Filled.PlayArrow,
-            contentDescription = null, tint = c.secondaryInk,
-            modifier = Modifier.size(26.dp),
-        )
     }
 }
 
@@ -153,15 +160,51 @@ fun BottomNav(current: Tab, onSelect: (Tab) -> Unit) {
     }
 }
 
+/**
+ * Saved-file row. [selected] = null hides the selection circle (normal mode);
+ * true/false shows it (multi-select mode). [onLongClick] enters multi-select.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun DownloadRow(item: DownloadItem, onClick: () -> Unit, trailing: @Composable () -> Unit = {}) {
+fun DownloadRow(
+    item: DownloadItem,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    selected: Boolean? = null,
+    trailing: @Composable () -> Unit = {},
+) {
     val c = LocalLinkoraColors.current
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-            .background(c.surface).clickable { onClick() }
+            .background(c.surface)
+            .then(
+                if (selected == true)
+                    Modifier.border(1.5.dp, c.accent, RoundedCornerShape(18.dp))
+                else Modifier
+            )
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selected != null) {
+            Box(
+                Modifier.size(26.dp).clip(CircleShape)
+                    .background(if (selected) c.accent else c.raised)
+                    .border(
+                        1.dp, if (selected) c.accent else c.border, CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(Icons.Filled.Check, "Selected", tint = c.onAccent,
+                        modifier = Modifier.size(16.dp))
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+        }
         Thumb(item.thumbnailUrl, item.kind, Modifier.size(52.dp))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
