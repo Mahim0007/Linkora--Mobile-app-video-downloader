@@ -12,16 +12,8 @@ android {
         applicationId = "app.linkora"
         minSdk = 24
         targetSdk = 35
-        versionCode = 16
-        versionName = "1.3.0"
-        // Google sign-in (optional): set GOOGLE_CLIENT_ID env var or
-        // -PgoogleClientId=... to the OAuth *web* client ID (same value the
-        // server uses as GOOGLE_CLIENT_ID). Empty = tapping the Google
-        // button explains the missing setup; no fake success. See README.
-        val googleClientId = System.getenv("GOOGLE_CLIENT_ID")
-            ?: (findProperty("googleClientId") as String?)
-            ?: "482400356131-n6vgckr07cl6dtqjp25ei8csudbtfg0u.apps.googleusercontent.com"
-        buildConfigField("String", "GOOGLE_CLIENT_ID", "\"$googleClientId\"")
+        versionCode = 17
+        versionName = "1.3.1"
         // Only ship the ABIs real phones use -> smaller APK
         ndk {
             // Emulator CI passes -PtestAbi=x86_64 so the release APK can
@@ -102,11 +94,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // Thumbnails with bounded memory cache
     implementation("io.coil-kt:coil-compose:2.7.0")
-    // Google sign-in via Credential Manager (works API 24+ through
-    // Play services; guarded at runtime when unavailable)
-    implementation("androidx.credentials:credentials:1.3.0")
-    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
-    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     // On-device yt-dlp + FFmpeg engine (SnapTube-style, no server):
     // resolves/downloads YouTube/Facebook/Instagram/X/Reddit on phone.
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
