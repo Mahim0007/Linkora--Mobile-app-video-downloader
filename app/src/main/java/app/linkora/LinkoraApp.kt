@@ -22,9 +22,14 @@ class LinkoraApp : Application(), ImageLoaderFactory {
         CrashReporter.install(this)
         prefs = Prefs(this)
         db = Db(this)
-        api = Api(prefs)
+        api = Api(this, prefs)
         engine = DownloadEngine(this, db, prefs, api)
         engine.restore()
+        // On-device yt-dlp engine: init + weekly update off main thread.
+        Thread {
+            app.linkora.engine.OnDevice.ensureInit(this)
+            app.linkora.engine.OnDevice.updateIfStale(this)
+        }.start()
         // Upload any crash reports from previous runs (no-op in demo mode).
         CrashReporter.uploadPending(this, api)
     }
