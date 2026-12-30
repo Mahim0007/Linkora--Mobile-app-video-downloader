@@ -74,6 +74,7 @@ import app.linkora.data.Platform
 import app.linkora.data.formatBytes
 import app.linkora.data.youtubeThumbnailUrl
 import app.linkora.theme.LocalLinkoraColors
+import app.linkora.theme.MonoFont
 
 private enum class LibrarySort(val label: String) {
     NEWEST("Newest"), OLDEST("Oldest"), LARGEST("Largest"), NAME("Name")
@@ -222,7 +223,8 @@ fun LibraryScreen(
                             fontWeight = FontWeight.ExtraBold)
                         Text(
                             "${done.size} saved items · ${formatBytes(totalOnDevice)} on device",
-                            color = c.secondaryInk, fontSize = 13.5.sp,
+                            color = c.secondaryInk, fontSize = 13.sp,
+                            fontFamily = MonoFont,
                         )
                     }
                     if (done.isNotEmpty()) {
@@ -371,12 +373,41 @@ fun LibraryScreen(
             )
         }
         if (saved.isNotEmpty()) {
-            item {
-                SectionTitle(
-                    if (filter == "Favorites") "Favorites" else "Saved on this phone"
-                )
+            val startOfToday = java.util.Calendar.getInstance().apply {
+                set(java.util.Calendar.HOUR_OF_DAY, 0)
+                set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            val savedToday = saved.filter { it.createdAt >= startOfToday }
+            val savedEarlier = saved.filter { it.createdAt < startOfToday }
+            val grouped = sort == LibrarySort.NEWEST && filter != "Favorites" &&
+                savedToday.isNotEmpty() && savedEarlier.isNotEmpty()
+            if (grouped) {
+                item { SectionTitle("Saved today") }
+                items(savedToday, key = { it.id }) { item ->
+                    SavedRow(item, selecting, selectedIds,
+                        onToggleSelect = { toggleSelected(item.id) },
+                        onLongSelect = {
+                            selecting = true; selectedIds = setOf(item.id)
+                        },
+                        onPlay = { onPlay(item) },
+                        onToggleFavorite = { onToggleFavorite(item) },
+                        onOptions = { optionsFor = item })
+                }
+                item { SectionTitle("Earlier") }
+            } else {
+                item {
+                    SectionTitle(
+                        when {
+                            filter == "Favorites" -> "Favorites"
+                            savedToday.size == saved.size -> "Saved today"
+                            else -> "Saved on this phone"
+                        }
+                    )
+                }
             }
-            items(saved, key = { it.id }) { item ->
+            items(if (grouped) savedEarlier else saved, key = { it.id }) { item ->
                 DownloadRow(
                     item,
                     onClick = {
@@ -576,13 +607,14 @@ private fun ActiveDownloadCard(
             Text(
                 "${formatBytes(item.downloadedBytes)} / ${formatBytes(item.totalBytes)}" +
                     "  (${(item.progress * 100).toInt()}%)",
-                color = c.secondaryInk, fontSize = 12.5.sp,
+                color = c.secondaryInk, fontSize = 12.5.sp, fontFamily = MonoFont,
             )
             if (speed > 0) {
                 val remaining = if (item.totalBytes > item.downloadedBytes)
                     (item.totalBytes - item.downloadedBytes) / speed else 0
                 Text("${formatBytes(speed)}/s · ${remaining}s left",
-                    color = c.secondaryInk, fontSize = 12.5.sp)
+                    color = c.secondaryInk, fontSize = 12.5.sp,
+                    fontFamily = MonoFont)
             }
         }
     }
@@ -722,7 +754,8 @@ private fun StatBox(modifier: Modifier, value: String, label: String) {
             .padding(vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(value, color = c.ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        Text(value, color = c.ink, fontWeight = FontWeight.Bold, fontSize = 15.sp,
+            fontFamily = MonoFont)
         Text(label, color = c.secondaryInk, fontSize = 11.5.sp)
     }
 }
@@ -895,6 +928,43 @@ private fun OptionRow(
         Column {
             Text(title, color = c.ink, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
             Text(subtitle, color = c.secondaryInk, fontSize = 12.5.sp)
+        }
+    }
+}
+
+
+@Composable
+private fun SavedRow(
+    item: DownloadItem,
+    selecting: Boolean,
+    selectedIds: Set<Long>,
+    onToggleSelect: () -> Unit,
+    onLongSelect: () -> Unit,
+    onPlay: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onOptions: () -> Unit,
+) {
+    val c = LocalLinkoraColors.current
+    DownloadRow(
+        item,
+        onClick = { if (selecting) onToggleSelect() else onPlay() },
+        onLongClick = { if (!selecting) onLongSelect() },
+        selected = if (selecting) item.id in selectedIds else null,
+    ) {
+        if (!selecting) {
+            Icon(
+                if (item.favorite) Icons.Filled.Favorite
+                else Icons.Filled.FavoriteBorder,
+                if (item.favorite) "Remove from favorites"
+                else "Add to favorites",
+                tint = if (item.favorite) c.accent else c.mutedInk,
+                modifier = Modifier.size(23.dp)
+                    .clickable { onToggleFavorite() }.padding(2.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Icon(Icons.Filled.MoreVert, "Options", tint = c.secondaryInk,
+                modifier = Modifier.size(23.dp)
+                    .clickable { onOptions() }.padding(2.dp))
         }
     }
 }
