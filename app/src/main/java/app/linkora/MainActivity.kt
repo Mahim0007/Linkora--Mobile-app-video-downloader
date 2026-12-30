@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -59,6 +60,10 @@ import app.linkora.ui.PlayerScreen
 import app.linkora.ui.ProfileScreen
 import app.linkora.ui.SettingsScreen
 import app.linkora.ui.Tab
+import app.linkora.update.UpdateInfo
+import app.linkora.update.Updater
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -113,6 +118,9 @@ private fun LinkoraRoot(app: LinkoraApp, sharedLink: String?, onSharedConsumed: 
         var authBusy by remember { mutableStateOf(false) }
         var authError by remember { mutableStateOf<String?>(null) }
         var email by remember { mutableStateOf(app.prefs.userEmail) }
+        var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+        var updateProgress by remember { mutableStateOf<Float?>(null) }
+        var updateError by remember { mutableStateOf<String?>(null) }
 
         val items by app.engine.items.collectAsState()
         val speeds by app.engine.speeds.collectAsState()
@@ -154,6 +162,8 @@ private fun LinkoraRoot(app: LinkoraApp, sharedLink: String?, onSharedConsumed: 
             } else {
                 checkClipboard()
             }
+            // In-app update check (GitHub Releases)
+            updateInfo = Updater.check()
         }
         LaunchedEffect(sharedLink) {
             if (sharedLink != null && screen == Screen.MAIN) {
@@ -281,6 +291,65 @@ private fun LinkoraRoot(app: LinkoraApp, sharedLink: String?, onSharedConsumed: 
                     }
                 }
             }
+        }
+
+        updateInfo?.let { info ->
+            AlertDialog(
+                onDismissRequest = { if (updateProgress == null) updateInfo = null },
+                title = { Text("Update available · v${info.versionName}") },
+                text = {
+                    Column {
+                        Text(
+                            if (info.notes.isNotBlank()) info.notes
+                            else "A new version of Linkora is ready. Your history and files stay as they are."
+                        )
+                        if (updateProgress != null) {
+                            Spacer(Modifier.height(16.dp))
+                            LinearProgressIndicator(
+                                progress = { updateProgress ?: 0f },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text("Downloading… ${((updateProgress ?: 0f) * 100).toInt()}%")
+                        }
+                        if (updateError != null) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(updateError!!, color = c.accent)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = updateProgress == null,
+                        onClick = {
+                            if (!Updater.canInstall(context)) {
+                                Updater.requestInstallPermission(context)
+                                updateError = "Allow Linkora to install updates, then tap Update again."
+                            } else {
+                                updateError = null
+                                updateProgress = 0f
+                                scope.launch {
+                                    runCatching {
+                                        val apk = Updater.download(context, info) {
+                                            updateProgress = it
+                                        }
+                                        Updater.install(context, apk)
+                                    }.onFailure {
+                                        updateError = it.message ?: "Update failed"
+                                    }
+                                    updateProgress = null
+                                }
+                            }
+                        },
+                    ) { Text("Update now") }
+                },
+                dismissButton = {
+                    TextButton(
+                        enabled = updateProgress == null,
+                        onClick = { updateInfo = null },
+                    ) { Text("Later") }
+                },
+            )
         }
     }
 }

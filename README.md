@@ -67,3 +67,13 @@ formats so the full UI/queue/history flow can be tested.
   own login, age verification, private content, or DRM.
 - iOS is planned later (shared logic can move to Kotlin Multiplatform;
   UI in SwiftUI).
+
+## Publishing an update (in-app update)
+
+Installed apps check GitHub Releases on launch. To ship an update:
+1. Bump `versionCode`/`versionName` in `app/build.gradle.kts`.
+2. Push to `main` (CI builds the APK artifact), or build locally.
+3. Create a GitHub Release with tag `v<versionName>` (e.g. `v1.1.0`)
+   and attach the release APK.
+Users then see "Update available" inside the app; the APK downloads
+in-app and installs over the existing app, keeping history and files.
