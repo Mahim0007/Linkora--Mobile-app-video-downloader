@@ -43,9 +43,11 @@ object YouTubeFastExtractor {
 
     /** 3 MB Range chunks avoid YouTube's single-connection bandwidth throttling. */
     private const val CHUNK_BYTES = 3L * 1024L * 1024L
+    /** 2 MB sequential Range chunks keep small/audio streams at full YouTube CDN burst speed. */
+    private const val SMALL_CHUNK_BYTES = 2L * 1024L * 1024L
     /** 1 MB initial probe detects Range support early without stalling near 30%. */
     private const val PROBE_BYTES = 1L * 1024L * 1024L
-    /** Streams at or below 8 MB download sequentially to skip thread-pool/prealloc overhead. */
+    /** Streams at or below 8 MB download sequentially in 2 MB Range chunks (no thread-pool overhead). */
     private const val PARALLEL_MIN_BYTES = 8L * 1024L * 1024L
     /** Safe parallel segment ceiling (3 avoids YouTube CDN soft-throttling and HTTP 429). */
     internal const val MAX_PARALLEL_CHUNKS = 3
@@ -801,22 +803,20 @@ object YouTubeFastExtractor {
             Collections.synchronizedSet(HashSet())
         }
 
-        // Small known streams (<= 8 MB) run in a single unbroken request to avoid
-        // the mid-download pause from thread-pool startup and file pre-allocation.
-        val singlePassSmall = expectedBytes in 1L..PARALLEL_MIN_BYTES
+        // Always send an initial 1 MB Range probe: omitting Range causes YouTube
+        // (googlevideo.com) to throttle small/audio streams down to ~0.2 MB/s.
         val probeEnd = if (expectedBytes > 0L) min(PROBE_BYTES - 1L, expectedBytes - 1L) else PROBE_BYTES - 1L
         var totalBytes = if (expectedBytes > 0L) expectedBytes else -1L
         var isPartial = false
         var useParallel = false
         var firstChunkBytesWritten = 0L
 
-        val probeReqBuilder = Request.Builder()
+        val probeReq = Request.Builder()
             .url(streamUrl)
             .header("User-Agent", NewPipeDownloader.DEFAULT_USER_AGENT)
-        if (!singlePassSmall) {
-            probeReqBuilder.header("Range", "bytes=0-$probeEnd")
-        }
-        val probeCall = client.newCall(probeReqBuilder.build())
+            .header("Range", "bytes=0-$probeEnd")
+            .build()
+        val probeCall = client.newCall(probeReq)
         callsForItem.add(probeCall)
         try {
             probeCall.execute().use { resp ->
@@ -876,39 +876,62 @@ object YouTubeFastExtractor {
         }
 
         if (isPartial && !useParallel && totalBytes > firstChunkBytesWritten) {
-            // Unknown-size small stream (<= 8 MB): finish sequentially with zero thread-pool overhead.
-            val remReq = Request.Builder()
-                .url(streamUrl)
-                .header("User-Agent", NewPipeDownloader.DEFAULT_USER_AGENT)
-                .header("Range", "bytes=$firstChunkBytesWritten-${totalBytes - 1L}")
-                .build()
-            val remCall = client.newCall(remReq)
-            callsForItem.add(remCall)
-            try {
-                remCall.execute().use { resp ->
-                    if (resp.code != 206) {
-                        throw StreamHttpException(resp.code, "Stream HTTP ${resp.code}")
-                    }
-                    val body = resp.body ?: throw IOException("Empty stream body")
-                    val buf = ByteArray(32 * 1024)
-                    var doneNow = firstChunkBytesWritten
-                    FileOutputStream(partFile, true).use { out ->
-                        val input = body.byteStream()
-                        while (true) {
-                            if (isCancelled() || Thread.currentThread().isInterrupted) {
-                                throw IOException("Download cancelled.")
-                            }
-                            val n = input.read(buf)
-                            if (n == -1) break
-                            out.write(buf, 0, n)
-                            doneNow += n
-                            onProgress((doneNow.toFloat() * 100f / totalBytes.toFloat()).coerceIn(0f, 100f))
+            // Small/audio stream (<= 8 MB): finish sequentially in 2 MB Range chunks
+            // on the keep-alive pool — avoids both thread-pool stalls and YouTube's
+            // non-Range/large-Range throttling (~0.2 MB/s).
+            val remaining = buildByteSegments(totalBytes, SMALL_CHUNK_BYTES, firstChunkBytesWritten)
+            val buf = ByteArray(32 * 1024)
+            var doneNow = firstChunkBytesWritten
+            FileOutputStream(partFile, true).use { out ->
+                for (segment in remaining) {
+                    var attempt = 0
+                    while (true) {
+                        if (isCancelled() || Thread.currentThread().isInterrupted) {
+                            throw IOException("Download cancelled.")
                         }
-                        out.flush()
+                        val segReq = Request.Builder()
+                            .url(streamUrl)
+                            .header("User-Agent", NewPipeDownloader.DEFAULT_USER_AGENT)
+                            .header("Range", "bytes=${segment.first}-${segment.last}")
+                            .build()
+                        val segCall = client.newCall(segReq)
+                        callsForItem.add(segCall)
+                        var segWritten = 0L
+                        try {
+                            segCall.execute().use { resp ->
+                                if (resp.code != 206) {
+                                    if (resp.code in 500..599 && attempt < 2) {
+                                        throw IOException("Transient CDN error (${resp.code})")
+                                    }
+                                    throw StreamHttpException(resp.code, "Stream HTTP ${resp.code}")
+                                }
+                                val body = resp.body ?: throw IOException("Empty stream body")
+                                val input = body.byteStream()
+                                while (true) {
+                                    if (isCancelled() || Thread.currentThread().isInterrupted) {
+                                        throw IOException("Download cancelled.")
+                                    }
+                                    val n = input.read(buf)
+                                    if (n == -1) break
+                                    out.write(buf, 0, n)
+                                    segWritten += n
+                                    doneNow += n
+                                    onProgress((doneNow.toFloat() * 100f / totalBytes.toFloat()).coerceIn(0f, 100f))
+                                }
+                            }
+                            break
+                        } catch (e: StreamHttpException) {
+                            throw e
+                        } catch (e: IOException) {
+                            if (isCancelled() || segWritten > 0L || attempt >= 2) throw e
+                            attempt++
+                            Thread.sleep(350L * attempt)
+                        } finally {
+                            callsForItem.remove(segCall)
+                        }
                     }
                 }
-            } finally {
-                callsForItem.remove(remCall)
+                out.flush()
             }
         } else if (useParallel && totalBytes > firstChunkBytesWritten) {
             val remaining = buildByteSegments(totalBytes, CHUNK_BYTES, firstChunkBytesWritten)

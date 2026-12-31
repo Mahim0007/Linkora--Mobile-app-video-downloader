@@ -237,6 +237,8 @@ class YouTubeFastExtractorTest {
         assertEquals(3_000_000L..5_999_999L, segs[0])
         assertEquals(6_000_000L..8_999_999L, segs[1])
         assertEquals(9_000_000L..9_999_999L, segs[2])
+        val audioSegs = YouTubeFastExtractor.buildByteSegments(totalBytes = 6_000_000L, chunkSize = 2_000_000L, startOffset = 1_000_000L)
+        assertEquals(listOf(1_000_000L..2_999_999L, 3_000_000L..4_999_999L, 5_000_000L..5_999_999L), audioSegs)
         assertTrue(YouTubeFastExtractor.buildByteSegments(0L).isEmpty())
     }
 
