@@ -16,21 +16,29 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Help
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,6 +70,8 @@ fun InfoScreen(
     onOpenPage: (InfoPage) -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
+    val context = LocalContext.current
+    var contactCopied by remember(page) { mutableStateOf(false) }
     val sections = when (page) {
         InfoPage.PRIVACY -> privacySections()
         InfoPage.TERMS -> termsSections()
@@ -77,7 +87,8 @@ fun InfoScreen(
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = c.ink,
-                    modifier = Modifier.size(26.dp).clickable { onBack() })
+                    modifier = Modifier.size(40.dp).clip(CircleShape)
+                        .clickable { onBack() }.padding(7.dp))
                 Spacer(Modifier.width(14.dp))
                 Column {
                     Text(page.title, color = c.ink, fontSize = 21.sp,
@@ -154,6 +165,32 @@ fun InfoScreen(
                         Icon(Icons.Filled.ChevronRight, null, tint = c.mutedInk)
                     }
                 }
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        val cm = context.getSystemService(
+                            android.content.Context.CLIPBOARD_SERVICE)
+                            as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData
+                            .newPlainText("Linkora support email", CONTACT_EMAIL))
+                        contactCopied = true
+                    }.padding(horizontal = 18.dp, vertical = 15.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Email, null, tint = c.secondaryInk,
+                        modifier = Modifier.size(23.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Contact support", color = c.ink,
+                            fontWeight = FontWeight.SemiBold, fontSize = 15.5.sp)
+                        Text(
+                            if (contactCopied) "Email address copied"
+                            else "$CONTACT_EMAIL · tap to copy",
+                            color = if (contactCopied) c.success
+                            else c.secondaryInk, fontSize = 12.5.sp)
+                    }
+                    Icon(Icons.Filled.ContentCopy, null, tint = c.mutedInk,
+                        modifier = Modifier.size(20.dp))
+                }
             }
             Spacer(Modifier.height(28.dp))
         }
@@ -163,10 +200,12 @@ fun InfoScreen(
 private fun privacySections(): List<Pair<String, String>> = listOf(
     "The short version" to
         "Your downloads, history, favorites and settings live on this phone. " +
-            "An account is optional. When you download, the link you paste is " +
-            "sent to the Linkora server so it can fetch the file for you — " +
-            "that is the only way the download can work. Linkora has no ads " +
-            "and no third-party analytics or trackers in the app.",
+            "An account is optional. By default downloads run on this phone " +
+            "itself: the link you paste goes to the platform it points to " +
+            "(for example YouTube), not to a Linkora server. Only if you " +
+            "enter a server address in Settings does that server handle " +
+            "your downloads and account. Linkora has no ads and no " +
+            "third-party analytics or trackers in the app.",
     "What stays on your phone" to
         "Downloaded video and audio files, your download history and " +
             "favorites, app settings (theme, quality, Wi-Fi-only, clipboard " +
@@ -181,17 +220,22 @@ private fun privacySections(): List<Pair<String, String>> = listOf(
             "locally; nothing is sent anywhere unless you choose to resolve " +
             "or download that link. You can turn this off in Settings → " +
             "Clipboard auto-detect.",
-    "What the server sees when you download" to
-        "To process a download, the app sends the link and the format you " +
-            "chose to the Linkora server, together with a random device ID " +
-            "generated by the app. Like any internet service, the server " +
-            "also sees your IP address and basic request information. This " +
-            "is used to fetch and deliver your file, keep the queue fair, " +
-            "and prevent abuse (rate limits). Downloaded files are delivered " +
-            "to your phone; they are not kept as your personal library on " +
-            "the server.",
+    "Downloads: on-device by default" to
+        "With no server address set in Settings (the default), the " +
+            "download engine runs on this phone. The platform behind " +
+            "your link (YouTube, Instagram, Facebook, X or Reddit) sees " +
+            "the request and your IP address, exactly as it would if " +
+            "you opened the link in a browser, and the file is saved " +
+            "straight to this phone. No Linkora server is involved. " +
+            "If you do set a server address in Settings, that server " +
+            "instead receives the link and format you chose, a random " +
+            "device ID generated by the app, and your IP address, so it " +
+            "can fetch and deliver the file, keep the queue fair and " +
+            "prevent abuse (rate limits). Files are not kept as your " +
+            "personal library on that server.",
     "Accounts and login records" to
-        "If you create an account, the server stores your email address " +
+        "Accounts need a Linkora server (set in Settings). If you " +
+            "create an account, the server stores your email address " +
             "and a securely hashed password (never the password itself). " +
             "For account security, the server records login activity: the " +
             "time, IP address, device name (for example your phone model) " +
@@ -204,9 +248,9 @@ private fun privacySections(): List<Pair<String, String>> = listOf(
             "encrypted with the Android Keystore.",
     "Guest mode" to
         "You can download without an account. In guest mode there is no " +
-            "email or password, but downloads still go through the server, " +
-            "so the server still sees the link, your IP address and the " +
-            "app's random device ID for that request, as described above.",
+            "email or password, and with no server set, downloads run " +
+            "on this phone as described above — only the platform " +
+            "behind the link sees the request.",
     "What we do not do" to
         "We do not sell your data. We do not show ads in the app. We do " +
             "not upload your photo library, contacts, or files already on " +
@@ -264,8 +308,9 @@ private fun termsSections(): List<Pair<String, String>> = listOf(
             "visible to you in your Profile and to the administrator, as " +
             "explained in the Privacy Policy.",
     "Availability" to
-        "Linkora is provided \"as is\". Downloads depend on the Linkora " +
-            "server and on third-party platforms, which can change or block " +
+        "Linkora is provided \"as is\". Downloads depend on third-party " +
+            "platforms (and on a Linkora server only if you set one), " +
+            "which can change or block " +
             "requests at any time, so some links may fail and the service " +
             "may be unavailable, limited or changed without notice. Private, " +
             "deleted, region-locked or login-walled content may not download.",
@@ -337,7 +382,8 @@ private fun helpSections(): List<Pair<String, String>> = listOf(
     "Why did a download fail?" to
         "Common reasons: the video is private, deleted, age-restricted, " +
             "region-locked or behind a login; the link is wrong; your " +
-            "connection dropped; the server is busy; or your phone ran out " +
+            "connection dropped; the platform is throttling requests; or " +
+            "your phone ran out " +
             "of storage. Check the link opens in its own app, free some " +
             "space (Profile → Storage & cache), then tap retry in the " +
             "Library.",
