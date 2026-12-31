@@ -43,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -108,16 +109,13 @@ class MainActivity : ComponentActivity() {
         }
         val app = application as LinkoraApp
         setContent {
-            // Keep every screen inside the safe area: headers/back
-            // buttons must never slide under the status bar (clock,
-            // battery) or the gesture bar on any Android phone.
-            Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            // Safe-area padding lives in LinkoraRoot so video
+            // fullscreen can drop it and fill the whole screen.
             LinkoraRoot(
                 app, sharedLink, openLibrary,
                 onSharedConsumed = { sharedLink = null },
                 onLibraryOpened = { openLibrary = false },
             )
-            }
         }
     }
 
@@ -165,6 +163,13 @@ private fun LinkoraRoot(
         var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
         var updateProgress by remember { mutableStateOf<Float?>(null) }
         var updateError by remember { mutableStateOf<String?>(null) }
+        // True fullscreen: hide bottom nav + safe-area padding.
+        var playerFullscreen by remember { mutableStateOf(false) }
+        LaunchedEffect(screen, tab) {
+            if (screen != Screen.MAIN || tab != Tab.PLAYER) {
+                playerFullscreen = false
+            }
+        }
 
         // Step-by-step back navigation: every screen/tab change is
         // recorded; back returns to the previous destination instead
@@ -364,6 +369,12 @@ private fun LinkoraRoot(
             }
         }
 
+        Box(
+            Modifier.fillMaxSize().then(
+                if (playerFullscreen) Modifier
+                else Modifier.statusBarsPadding().navigationBarsPadding()
+            )
+        ) {
         when (screen) {
             Screen.SPLASH -> SplashScreen()
             Screen.ONBOARDING -> OnboardingScreen(
@@ -485,8 +496,10 @@ private fun LinkoraRoot(
                 },
             )
             Screen.MAIN -> Scaffold(
-                containerColor = c.canvas,
-                bottomBar = { BottomNav(tab) { tab = it } },
+                containerColor = if (playerFullscreen) Color.Black else c.canvas,
+                bottomBar = {
+                    if (!playerFullscreen) BottomNav(tab) { tab = it }
+                },
             ) { padding ->
                 Box(Modifier.padding(padding)) {
                     when (tab) {
@@ -577,6 +590,7 @@ private fun LinkoraRoot(
                             onShare = { shareItem(it) },
                             onOpenWith = { openWithItem(it) },
                             onNext = { playing = it },
+                            onFullscreenChanged = { playerFullscreen = it },
                             onExtractAudio = { item ->
                                 // P05 extract: queue MP3 320k of the same link.
                                 app.engine.enqueue(
@@ -662,6 +676,7 @@ private fun LinkoraRoot(
                     ) { Text("Later") }
                 },
             )
+        }
         }
     }
 }
