@@ -1,6 +1,8 @@
 package app.linkora.engine
 
 import android.content.Context
+import android.util.Log
+import app.linkora.BuildConfig
 import app.linkora.data.FormatOption
 import app.linkora.data.MediaKind
 import app.linkora.data.Platform
@@ -236,18 +238,58 @@ object OnDevice {
      * 6 hours so a hard-blocked link does not re-download yt-dlp on
      * every manual retry.
      */
+    private fun ytDlpVersion(context: Context): String? {
+        if (!ensureInit(context)) return null
+        return runCatching {
+            val req = YoutubeDLRequest(emptyList<String>()).apply {
+                addOption("--ignore-config"); addOption("--version")
+            }
+            YoutubeDL.getInstance().execute(req).out?.trim()
+                ?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
+        }.getOrNull()
+    }
+
+    /** Bundled yt-dlp is 2025.11.12; YouTube SABR enforcement needs
+     *  >= 2026.12.06. */
+    private fun ytDlpTooOld(version: String?): Boolean {
+        if (version == null) return true
+        val parts = version.substringBefore("-").split(".")
+            .map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        if (parts.size < 3) return true
+        return parts[0] < 2026 || (parts[0] == 2026 &&
+            (parts[1] < 12 || (parts[1] == 12 && parts[2] < 6)))
+    }
+
+    /**
+     * NIGHTLY channel (stable lags YouTube changes; bundled binary is
+     * too old). Logs --version before/after so success is verifiable.
+     * QuickJS: youtubedl-android 0.18.1 already appends
+     * `--js-runtimes quickjs:<libqjs.so>` in execute(); passing our
+     * own would duplicate/conflict, so we deliberately don't.
+     */
+    private fun updateYtDlp(context: Context) {
+        if (!ensureInit(context)) return
+        Log.i("LinkoraEngine", "yt-dlp before update: ${ytDlpVersion(context)}")
+        runCatching {
+            val status = YoutubeDL.getInstance().updateYoutubeDL(
+                context.applicationContext, YoutubeDL.UpdateChannel.NIGHTLY)
+            val after = ytDlpVersion(context)
+            Log.i("LinkoraEngine", "yt-dlp update status=$status after=$after")
+            context.getSharedPreferences("linkora_engine", Context.MODE_PRIVATE).edit()
+                .putLong("ytdlp_updated_at", System.currentTimeMillis())
+                .putLong("ytdlp_force_updated_at", System.currentTimeMillis())
+                .putString("ytdlp_version", after)
+                .putInt("ytdlp_for_app_version", BuildConfig.VERSION_CODE)
+                .apply()
+        }.onFailure { Log.w("LinkoraEngine", "yt-dlp update failed", it) }
+    }
+
     private fun forceUpdateYtDlp(context: Context) {
         val prefs = context.getSharedPreferences("linkora_engine", Context.MODE_PRIVATE)
         val last = prefs.getLong("ytdlp_force_updated_at", 0L)
-        if (System.currentTimeMillis() - last < 6L * 3600 * 1000) return
-        runCatching {
-            YoutubeDL.getInstance()
-                .updateYoutubeDL(context.applicationContext, YoutubeDL.UpdateChannel.STABLE)
-            prefs.edit()
-                .putLong("ytdlp_force_updated_at", System.currentTimeMillis())
-                .putLong("ytdlp_updated_at", System.currentTimeMillis())
-                .apply()
-        }
+        val tooOld = ytDlpTooOld(prefs.getString("ytdlp_version", null))
+        if (!tooOld && System.currentTimeMillis() - last < 6L * 3600 * 1000) return
+        updateYtDlp(context)
     }
 
     /** Failures where another player client / fresh extraction can win. */
@@ -288,13 +330,14 @@ object OnDevice {
     fun updateIfStale(context: Context) {
         val prefs = context.getSharedPreferences("linkora_engine", Context.MODE_PRIVATE)
         val last = prefs.getLong("ytdlp_updated_at", 0L)
-        if (System.currentTimeMillis() - last < 24L * 3600 * 1000) return
-        if (!ensureInit(context)) return
-        runCatching {
-            YoutubeDL.getInstance()
-                .updateYoutubeDL(context.applicationContext, YoutubeDL.UpdateChannel.STABLE)
-            prefs.edit().putLong("ytdlp_updated_at", System.currentTimeMillis()).apply()
-        }
+        // First launch after an app update always refreshes yt-dlp,
+        // whatever the daily timestamp says.
+        val appUpdated =
+            prefs.getInt("ytdlp_for_app_version", 0) != BuildConfig.VERSION_CODE
+        val tooOld = ytDlpTooOld(prefs.getString("ytdlp_version", null))
+        if (!appUpdated && !tooOld &&
+            System.currentTimeMillis() - last < 24L * 3600 * 1000) return
+        updateYtDlp(context)
     }
 
     /** Carries yt-dlp's raw stderr so retry logic can classify it. */
@@ -407,7 +450,7 @@ object OnDevice {
         // clients may list fewer formats - still far better than an
         // error for a video that plainly exists.
         val clients: List<String?> = if (platform == Platform.YOUTUBE && !playlistLike) {
-            listOf(null, "android_vr", "mweb", "web_embedded", "web_safari", "tv", "ios")
+            listOf(null, null, "android_vr", "tv")
         } else listOf(null)
         var json: JSONObject? = null
         var lastError: IOException? = null
@@ -667,15 +710,14 @@ object OnDevice {
         // client error, retrying default fresh second just repeats
         // it). Default fresh stays as the last resort.
         val attempts: List<Pair<String?, Boolean>> = if (isYouTube) {
+            // Default client first (cached info, then fresh extract):
+            // player_client overrides CAUSE page-reload/SABR errors on
+            // current YouTube; overrides are last resort only.
             listOf(
                 null to (infoFile != null),
-                "android_vr" to false,
-                "mweb" to false,
-                "web_embedded" to false,
-                "web_safari" to false,
-                "tv" to false,
-                "ios" to false,
                 null to false,
+                "android_vr" to false,
+                "tv" to false,
             )
         } else {
             listOf(null to (infoFile != null), null to false)
