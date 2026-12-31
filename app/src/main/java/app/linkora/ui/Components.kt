@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,11 +37,16 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -458,37 +465,73 @@ fun BottomNav(current: Tab, onSelect: (Tab) -> Unit) {
     val c = LocalLinkoraColors.current
     Column(Modifier.fillMaxWidth().background(c.surface)) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.border))
-        Row(
+        BoxWithConstraints(
             Modifier.fillMaxWidth()
                 .padding(horizontal = 24.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-        Tab.entries.forEach { tab ->
-            val selected = tab == current
-            Column(
-                Modifier.clip(RoundedCornerShape(14.dp))
-                    .background(if (selected) c.raised else Color.Transparent)
-                    .clickable { onSelect(tab) }
-                    .padding(horizontal = 22.dp, vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(
-                    when (tab) {
-                        Tab.GRAB -> Icons.Filled.Download
-                        Tab.LIBRARY -> Icons.Filled.LibraryMusic
-                        Tab.PLAYER -> Icons.Filled.MusicNote
-                    },
-                    contentDescription = tab.label,
-                    tint = if (selected) c.accent else c.mutedInk,
-                    modifier = Modifier.size(24.dp),
-                )
-                Text(
-                    tab.label, fontSize = 12.sp,
-                    color = if (selected) c.ink else c.mutedInk,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                )
+            val tabWidth = maxWidth / Tab.entries.size
+            // Sliding indicator pill: springs to the selected tab.
+            val pillOffset by animateDpAsState(
+                targetValue = tabWidth * current.ordinal,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                label = "navPill",
+            )
+            Box(
+                Modifier.offset(x = pillOffset)
+                    .width(tabWidth).height(52.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(c.raised),
+            )
+            Row(Modifier.fillMaxWidth()) {
+                Tab.entries.forEach { tab ->
+                    val selected = tab == current
+                    // Icon pops with a little bounce when selected.
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (selected) 1.18f else 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        label = "navIcon",
+                    )
+                    val iconTint by animateColorAsState(
+                        if (selected) c.accent else c.mutedInk,
+                        tween(250), label = "navTint",
+                    )
+                    val labelColor by animateColorAsState(
+                        if (selected) c.ink else c.mutedInk,
+                        tween(250), label = "navLabel",
+                    )
+                    Column(
+                        Modifier.weight(1f).height(52.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onSelect(tab) }
+                            .padding(vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            when (tab) {
+                                Tab.GRAB -> Icons.Filled.Download
+                                Tab.LIBRARY -> Icons.Filled.LibraryMusic
+                                Tab.PLAYER -> Icons.Filled.MusicNote
+                            },
+                            contentDescription = tab.label,
+                            tint = iconTint,
+                            modifier = Modifier.size(24.dp).scale(iconScale),
+                        )
+                        Text(
+                            tab.label, fontSize = 12.sp,
+                            color = labelColor,
+                            fontWeight = if (selected) FontWeight.Bold
+                                else FontWeight.Medium,
+                        )
+                    }
+                }
             }
-        }
         }
     }
 }
