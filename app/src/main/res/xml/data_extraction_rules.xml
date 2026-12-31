@@ -3,6 +3,7 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="linkora.xml" />
+        <exclude domain="sharedpref" path="youtubedl-android.xml" />
         <exclude domain="database" path="linkora.db" />
         <exclude domain="database" path="linkora.db-journal" />
         <exclude domain="database" path="linkora.db-wal" />
@@ -10,6 +11,7 @@
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="linkora.xml" />
+        <exclude domain="sharedpref" path="youtubedl-android.xml" />
         <exclude domain="database" path="linkora.db" />
         <exclude domain="database" path="linkora.db-journal" />
         <exclude domain="database" path="linkora.db-wal" />
