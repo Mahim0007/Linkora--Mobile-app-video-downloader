@@ -1,10 +1,18 @@
 package app.linkora.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +31,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
@@ -54,6 +65,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -76,6 +88,14 @@ import app.linkora.theme.MonoFont
 
 private enum class LibrarySort(val label: String) {
     NEWEST("Newest"), OLDEST("Oldest"), LARGEST("Largest"), NAME("Name")
+}
+
+/** Human ETA: "45s left", "3m 20s left", "1h 05m left" (never "3725s"). */
+internal fun formatEta(seconds: Long): String = when {
+    seconds <= 0 -> "Almost done"
+    seconds < 60 -> "${seconds}s left"
+    seconds < 3600 -> "${seconds / 60}m ${seconds % 60}s left"
+    else -> "${seconds / 3600}h %02dm left".format((seconds % 3600) / 60)
 }
 
 @Composable
@@ -339,6 +359,30 @@ fun LibraryScreen(
                                 tint = c.accent, modifier = Modifier.size(20.dp))
                         }
                     }
+                }
+            }
+            if (done.isNotEmpty() && !selecting) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Tip: long-press a file to select many at once. " +
+                        "Tap the 3-dot menu for copy link, original page and file details.",
+                    color = c.mutedInk, fontSize = 12.sp,
+                )
+            }
+            if (query.isNotBlank() || filter != "All") {
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "${visible.size} result${if (visible.size == 1) "" else "s"}",
+                        color = c.secondaryInk, fontSize = 12.5.sp,
+                        fontFamily = MonoFont, modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "Clear filters", color = c.accent, fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable { query = ""; filter = "All" }
+                            .padding(6.dp),
+                    )
                 }
             }
             }
@@ -667,7 +711,7 @@ private fun ActiveDownloadCard(
             if (speed > 0) {
                 val remaining = if (item.totalBytes > item.downloadedBytes)
                     (item.totalBytes - item.downloadedBytes) / speed else 0
-                Text("${figmaBytes(speed)}/s · ${remaining}s left",
+                Text("${figmaBytes(speed)}/s · ${formatEta(remaining)}",
                     color = c.secondaryInk, fontSize = 12.5.sp,
                     fontFamily = MonoFont)
             }
@@ -762,7 +806,7 @@ private fun DownloadingSheet(
                 StatBox(
                     Modifier.weight(1f),
                     if (speed > 0 && item.totalBytes > item.downloadedBytes)
-                        "${(item.totalBytes - item.downloadedBytes) / speed}s left" else "—",
+                        formatEta((item.totalBytes - item.downloadedBytes) / speed) else "—",
                     "Remaining",
                 )
             }
@@ -905,8 +949,10 @@ fun FileOptionsSheet(
     onToggleFavorite: () -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
+    val context = LocalContext.current
     var showRename by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
+    var showDetails by remember { mutableStateOf(false) }
     var newName by remember(item.id) { mutableStateOf(item.title) }
 
     ModalBottomSheet(
@@ -914,7 +960,10 @@ fun FileOptionsSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.surface,
     ) {
-        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+        Column(
+            Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Thumb(item.thumbnailUrl ?: youtubeThumbnailUrl(item.url), item.kind, Modifier.size(54.dp))
                 Spacer(Modifier.width(12.dp))
@@ -945,6 +994,45 @@ fun FileOptionsSheet(
                 "Find it fast with the Favorites filter",
                 iconTint = if (item.favorite) c.accent else null,
             ) { onToggleFavorite() }
+            if (item.url.isNotBlank()) {
+                OptionRow(Icons.Filled.ContentCopy, "Copy original link",
+                    "Copy the ${item.platform.label} link to clipboard") {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
+                        as? ClipboardManager
+                    clipboard?.setPrimaryClip(
+                        ClipData.newPlainText("Linkora link", item.url))
+                    Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                    onDismiss()
+                }
+                OptionRow(Icons.Filled.Link, "Open original",
+                    "Open this ${item.platform.label} page in its app or browser") {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(item.url)))
+                    }.onFailure {
+                        Toast.makeText(context, "No app can open this link",
+                            Toast.LENGTH_SHORT).show()
+                    }
+                    onDismiss()
+                }
+                OptionRow(Icons.Filled.Share, "Share link",
+                    "Send the original link, not the file") {
+                    runCatching {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, item.url)
+                            putExtra(Intent.EXTRA_SUBJECT, item.title)
+                        }
+                        context.startActivity(Intent.createChooser(send, "Share link"))
+                    }.onFailure {
+                        Toast.makeText(context, "Sharing is not available",
+                            Toast.LENGTH_SHORT).show()
+                    }
+                    onDismiss()
+                }
+            }
+            OptionRow(Icons.Filled.Info, "File details",
+                "Format, size, saved date and source") { showDetails = true }
             OptionRow(Icons.Filled.Edit, "Rename file", "Edit title stored on device") {
                 showRename = true
             }
@@ -967,6 +1055,29 @@ fun FileOptionsSheet(
         }
     }
 
+    if (showDetails) {
+        val savedDate = java.text.SimpleDateFormat(
+            "d MMM yyyy, h:mm a", java.util.Locale.getDefault())
+            .format(java.util.Date(item.createdAt))
+        AlertDialog(
+            onDismissRequest = { showDetails = false },
+            title = { Text("File details") },
+            text = {
+                Column {
+                    DetailLine("Title", item.title)
+                    if (item.author.isNotBlank()) DetailLine("Author", item.author)
+                    DetailLine("Platform", item.platform.label)
+                    DetailLine("Format", displayFormat(item))
+                    DetailLine("Size", figmaBytes(item.totalBytes))
+                    DetailLine("Saved", savedDate)
+                    if (item.url.isNotBlank()) DetailLine("Source link", item.url)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDetails = false }) { Text("Done") }
+            },
+        )
+    }
     if (showRename) {
         AlertDialog(
             onDismissRequest = { showRename = false },
@@ -1020,6 +1131,16 @@ fun FileOptionsSheet(
                 TextButton(onClick = { showDelete = false }) { Text("Cancel") }
             },
         )
+    }
+}
+
+@Composable
+private fun DetailLine(label: String, value: String) {
+    val c = LocalLinkoraColors.current
+    Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+        Text(label, color = c.mutedInk, fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold)
+        Text(value, color = c.ink, fontSize = 14.sp)
     }
 }
 
