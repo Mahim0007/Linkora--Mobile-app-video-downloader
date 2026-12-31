@@ -43,6 +43,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -435,24 +438,28 @@ fun PlatformBadge(platform: Platform, compact: Boolean = false) {
 @Composable
 fun Thumb(url: String?, kind: MediaKind, modifier: Modifier = Modifier, corner: Int = 14) {
     val c = LocalLinkoraColors.current
+    var loaded by remember(url) { mutableStateOf(false) }
     Box(
         modifier.clip(RoundedCornerShape(corner.dp))
             .background(Brush.linearGradient(listOf(c.raised, c.subtle))),
         contentAlignment = Alignment.Center,
     ) {
-        if (!url.isNullOrBlank()) {
-            // Coil loads the (https) thumbnail; the placeholder icon is
-            // only for when there is no image at all, never overlaid.
-            AsyncImage(
-                model = url, contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize(),
-            )
-        } else {
+        if (!loaded) {
+            // Placeholder while loading, and the fallback if the
+            // thumbnail URL is dead (previously a blank gradient).
             Icon(
                 if (kind == MediaKind.AUDIO) Icons.Filled.MusicNote else Icons.Filled.PlayArrow,
                 contentDescription = null, tint = c.secondaryInk,
                 modifier = Modifier.size(26.dp),
+            )
+        }
+        if (!url.isNullOrBlank()) {
+            AsyncImage(
+                model = url, contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+                onSuccess = { loaded = true },
+                onError = { loaded = false },
             )
         }
     }
@@ -652,7 +659,7 @@ fun WhiteButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
 }
 
 @Composable
-fun SectionTitle(text: String, action: String? = null, actionColor: Color? = null, onAction: () -> Unit = {}) {
+fun SectionTitle(text: String, action: String? = null, actionColor: Color? = null, onAction: (() -> Unit)? = null) {
     val c = LocalLinkoraColors.current
     Row(
         Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -663,7 +670,13 @@ fun SectionTitle(text: String, action: String? = null, actionColor: Color? = nul
         if (action != null) {
             Text(action, color = actionColor ?: c.secondaryInk, fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.clickable { onAction() }.padding(6.dp))
+                modifier = Modifier
+                    .then(
+                        onAction?.let { handler ->
+                            Modifier.clickable { handler() }
+                        } ?: Modifier
+                    )
+                    .padding(6.dp))
         }
     }
 }
