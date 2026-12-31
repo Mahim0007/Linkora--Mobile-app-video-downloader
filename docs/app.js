@@ -82,36 +82,63 @@
     tab.addEventListener("click", () => setHeroScreen(tab.dataset.target));
   });
 
-  // Live GitHub Releases metadata (version, size, direct APK URL)
+  // Live GitHub Releases metadata (version, size, direct APK URL).
+  // New releases appear automatically: fetched on load, every 5 minutes,
+  // and when the tab becomes visible again. Last known values are cached so
+  // a rate-limited API never shows a stale hardcoded version.
+  const RELEASE_CACHE_KEY = "linkora-latest-release";
+
+  function applyRelease(tag, sizeBytes, downloadUrl) {
+    if (tag) {
+      document.querySelectorAll("[data-release-version]").forEach((el) => {
+        el.textContent = tag;
+      });
+    }
+    if (sizeBytes > 0) {
+      const mb = (sizeBytes / (1024 * 1024)).toFixed(1);
+      document.querySelectorAll("[data-release-size]").forEach((el) => {
+        el.textContent = `${mb} MB installer`;
+      });
+      document.querySelectorAll("[data-release-size-plain]").forEach((el) => {
+        el.textContent = `${mb} MB`;
+      });
+    }
+    const url = downloadUrl || FALLBACK_APK;
+    document.querySelectorAll("[data-apk-link]").forEach((link) => {
+      link.setAttribute("href", url);
+    });
+  }
+
+  try {
+    const cached = JSON.parse(localStorage.getItem(RELEASE_CACHE_KEY) || "null");
+    if (cached) applyRelease(cached.tag, cached.size, cached.url);
+  } catch (_) {}
+
   async function loadLatestRelease() {
     try {
       const res = await fetch(RELEASE_API, {
         headers: { Accept: "application/vnd.github+json" },
+        cache: "no-store",
       });
       if (!res.ok) return;
       const data = await res.json();
       const tag = typeof data.tag_name === "string" ? data.tag_name : "";
       const assets = Array.isArray(data.assets) ? data.assets : [];
       const apk = assets.find((a) => typeof a.name === "string" && a.name.endsWith(".apk"));
-      if (tag) {
-        document.querySelectorAll("[data-release-version]").forEach((el) => {
-          el.textContent = tag;
-        });
-      }
-      if (apk && typeof apk.size === "number" && apk.size > 0) {
-        const mb = (apk.size / (1024 * 1024)).toFixed(1);
-        document.querySelectorAll("[data-release-size]").forEach((el) => {
-          el.textContent = `${mb} MB installer`;
-        });
-      }
-      const downloadUrl = apk && apk.browser_download_url ? apk.browser_download_url : FALLBACK_APK;
-      document.querySelectorAll("[data-apk-link]").forEach((link) => {
-        link.setAttribute("href", downloadUrl);
-      });
+      const size = apk && typeof apk.size === "number" ? apk.size : 0;
+      const url = apk && apk.browser_download_url ? apk.browser_download_url : FALLBACK_APK;
+      applyRelease(tag, size, url);
+      try {
+        localStorage.setItem(RELEASE_CACHE_KEY, JSON.stringify({ tag, size, url }));
+      } catch (_) {}
     } catch (_) {
-      // Static fallback links remain fully functional.
+      // Cached / static fallback links remain fully functional.
     }
   }
 
   loadLatestRelease();
+  setInterval(loadLatestRelease, 5 * 60 * 1000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) loadLatestRelease();
+  });
 })();
