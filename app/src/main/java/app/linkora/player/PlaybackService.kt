@@ -59,9 +59,19 @@ class PlaybackService : MediaSessionService() {
             2 -> androidx.media3.common.Player.REPEAT_MODE_ONE
             else -> androidx.media3.common.Player.REPEAT_MODE_OFF
         }
+        // Tapping the media notification (or lock-screen card) must
+        // land on the Player screen showing the track that is
+        // playing, not just reopen the app wherever it was left
+        // (Kaiser's report). The extra tells MainActivity to switch
+        // to the Player tab and sync to the current track; the
+        // distinct action keeps this PendingIntent from being
+        // conflated with plain launcher intents (PendingIntent
+        // identity ignores extras).
         val openApp = PendingIntent.getActivity(
-            this, 0,
+            this, 1,
             Intent(this, MainActivity::class.java).apply {
+                action = ACTION_OPEN_PLAYER
+                putExtra(EXTRA_OPEN_PLAYER, true)
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -148,8 +158,10 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private companion object {
-        const val ACTION_STOP = "app.linkora.action.STOP_PLAYBACK"
+    companion object {
+        private const val ACTION_STOP = "app.linkora.action.STOP_PLAYBACK"
+        const val ACTION_OPEN_PLAYER = "app.linkora.action.OPEN_PLAYER"
+        const val EXTRA_OPEN_PLAYER = "app.linkora.extra.OPEN_PLAYER"
     }
 
     override fun onDestroy() {
