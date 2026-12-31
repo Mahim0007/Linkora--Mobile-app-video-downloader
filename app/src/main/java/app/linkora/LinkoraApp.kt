@@ -33,14 +33,22 @@ class LinkoraApp : Application(), ImageLoaderFactory {
         engine.restore()
         // Keep that backup current (settings changes included).
         Backup.startAutoBackup(this, prefs, db)
-        // On-device yt-dlp engine: init + weekly update off main thread.
+        // On-device yt-dlp engine, off the main thread. Update
+        // and pre-warm run in PARALLEL: warming must not wait for
+        // a ~3 MB engine download, and the first paste must not
+        // wait for either. FFmpeg init is deferred a few seconds
+        // (resolve never needs it) so it cannot steal CPU/storage
+        // from the first fetch; it is ready long before a merge.
         Thread {
             runCatching {
-                // Update first (background unless engine is too
-                // old), then warm the engine that will actually
-                // serve the first paste.
                 app.linkora.engine.OnDevice.updateIfStale(this)
+            }
+        }.start()
+        Thread {
+            runCatching {
                 app.linkora.engine.OnDevice.preWarm(this)
+                Thread.sleep(4_000)
+                app.linkora.engine.OnDevice.ensureFfmpegInit(this)
             }
         }.start()
         // Upload any crash reports from previous runs (no-op in demo mode).
