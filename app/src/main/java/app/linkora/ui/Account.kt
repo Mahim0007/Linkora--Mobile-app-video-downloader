@@ -23,6 +23,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +36,10 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
@@ -84,6 +89,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import app.linkora.data.DownloadItem
+import app.linkora.data.DownloadState
 import app.linkora.data.formatBytes
 import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.MonoFont
@@ -772,6 +779,9 @@ fun SettingsScreen(
     onThemeChange: (ThemeMode) -> Unit,
     onBack: () -> Unit,
     onOpenStorage: () -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
+    downloadsCount: Int = 0,
+    downloadsBytes: Long = 0,
     onOpenInfo: (InfoPage) -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
@@ -891,6 +901,11 @@ fun SettingsScreen(
                     "/Downloads/Linkora") { showFolderPath = true }
                 MenuRow(Icons.Filled.Storage, "Storage & cache",
                     "Downloads size, clear cache or history") { onOpenStorage() }
+                MenuRow(
+                    Icons.Filled.Download, "Downloads",
+                    if (downloadsCount == 0) "No downloads yet"
+                    else "$downloadsCount saved · ${formatBytes(downloadsBytes)} · play or delete",
+                ) { onOpenDownloads() }
             }
         }
         item {
@@ -1649,4 +1664,124 @@ private fun VerifyEmailDialog(
             TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") }
         },
     )
+}
+
+/**
+ * Settings -> Downloads: every saved download on this phone.
+ * Reuses the Library row (DownloadRow) and file-options sheet, so
+ * tap plays in the Studio Player and the 3-dot menu offers
+ * play / open with / share / favorite / rename / delete
+ * (from this app, or from the device).
+ */
+@Composable
+fun DownloadsScreen(
+    items: List<DownloadItem>,
+    onBack: () -> Unit,
+    onPlay: (DownloadItem) -> Unit,
+    onDelete: (DownloadItem, Boolean) -> Unit,
+    onOpenWith: (DownloadItem) -> Unit = {},
+    onRename: (Long, String) -> Unit = { _, _ -> },
+    onShare: (DownloadItem) -> Unit = {},
+    onToggleFavorite: (DownloadItem) -> Unit = {},
+) {
+    val c = LocalLinkoraColors.current
+    var optionsFor by remember { mutableStateOf<DownloadItem?>(null) }
+    val saved = items.filter { it.state == DownloadState.DONE }
+        .sortedByDescending { it.createdAt }
+    val totalBytes = saved.sumOf { it.totalBytes }
+
+    LazyColumn(
+        Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Spacer(Modifier.height(12.dp))
+            Box(Modifier.fillMaxWidth()) {
+                Box(
+                    Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.border, RoundedCornerShape(14.dp))
+                        .clickable { onBack() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = c.ink,
+                        modifier = Modifier.size(22.dp))
+                }
+                Text("Downloads", color = c.ink, fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.Center))
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                if (saved.isEmpty()) "Nothing downloaded yet"
+                else "${saved.size} saved items · ${formatBytes(totalBytes)} on device",
+                color = c.secondaryInk, fontSize = 13.sp, fontFamily = MonoFont,
+            )
+        }
+        if (saved.isEmpty()) {
+            item {
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.border, RoundedCornerShape(22.dp))
+                        .padding(horizontal = 20.dp, vertical = 36.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(Icons.Filled.Download, null, tint = c.mutedInk,
+                        modifier = Modifier.size(40.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Text("No downloads yet", color = c.ink,
+                        fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Videos and audio you download will appear here. " +
+                            "Tap one to play it, or use the menu to delete it.",
+                        color = c.secondaryInk, fontSize = 13.sp,
+                    )
+                }
+            }
+        } else {
+            items(saved, key = { it.id }) { item ->
+                DownloadRow(item, onClick = { onPlay(item) }) {
+                    Icon(
+                        if (item.favorite) Icons.Filled.Favorite
+                        else Icons.Filled.FavoriteBorder,
+                        if (item.favorite) "Remove from favorites"
+                        else "Add to favorites",
+                        tint = if (item.favorite) c.accent else c.mutedInk,
+                        modifier = Modifier.size(23.dp)
+                            .clickable { onToggleFavorite(item) }.padding(2.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Icon(Icons.Filled.MoreVert, "Options", tint = c.secondaryInk,
+                        modifier = Modifier.size(23.dp)
+                            .clickable { optionsFor = item }.padding(2.dp))
+                }
+            }
+        }
+        item { Spacer(Modifier.height(20.dp)) }
+    }
+
+    optionsFor?.let { item ->
+        // Keep the sheet bound to the live item so favorite/rename
+        // changes show immediately; close if it was deleted.
+        val live = items.firstOrNull { it.id == item.id }
+        if (live == null) {
+            LaunchedEffect(item.id) { optionsFor = null }
+        } else {
+            FileOptionsSheet(
+                item = live,
+                onDismiss = { optionsFor = null },
+                onPlay = { optionsFor = null; onPlay(live) },
+                onShare = { optionsFor = null; onShare(live) },
+                onOpenWith = { optionsFor = null; onOpenWith(live) },
+                onRename = { name -> onRename(live.id, name) },
+                onDelete = { deleteFile ->
+                    optionsFor = null
+                    onDelete(live, deleteFile)
+                },
+                onToggleFavorite = { onToggleFavorite(live) },
+            )
+        }
+    }
 }
