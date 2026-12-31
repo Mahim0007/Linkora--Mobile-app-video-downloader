@@ -794,8 +794,12 @@ private fun DownloadingSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.surface,
     ) {
+        // Scrollable: ring + stats + buttons + queue exceed the
+        // sheet height in landscape / split-screen / large font,
+        // and Pause/Cancel/Delete must stay reachable.
         Column(
-            Modifier.padding(horizontal = 22.dp).padding(bottom = 30.dp),
+            Modifier.verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp).padding(bottom = 30.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
