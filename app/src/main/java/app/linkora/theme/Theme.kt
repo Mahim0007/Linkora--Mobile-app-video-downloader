@@ -13,6 +13,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
@@ -180,7 +183,27 @@ fun LinkoraTheme(mode: ThemeMode, content: @Composable () -> Unit) {
         primary = colors.accent, background = colors.canvas,
         surface = colors.surface, onBackground = colors.ink, onSurface = colors.ink,
     )
-    CompositionLocalProvider(LocalLinkoraColors provides colors) {
+    // Same UI on every phone: the design is laid out for a
+    // ~360dp-wide phone. On narrower screens the whole UI scales
+    // down proportionally (instead of rows overflowing/clipping),
+    // and the system font scale is clamped so a huge accessibility
+    // font cannot break fixed-height controls - text still grows,
+    // just within bounds the layout can absorb. Normal phones
+    // (360dp+, default font) are completely unchanged.
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val widthDp = configuration.screenWidthDp
+    val uiScale = if (widthDp in 1..359) {
+        (widthDp / 360f).coerceAtLeast(0.85f)
+    } else 1f
+    val adaptedDensity = Density(
+        density = density.density * uiScale,
+        fontScale = density.fontScale.coerceIn(0.85f, 1.3f),
+    )
+    CompositionLocalProvider(
+        LocalLinkoraColors provides colors,
+        LocalDensity provides adaptedDensity,
+    ) {
         MaterialTheme(colorScheme = scheme, typography = LinkoraTypography) {
             // Most Text() call sites set size/weight but no family;
             // this default style carries Instrument Sans into them
