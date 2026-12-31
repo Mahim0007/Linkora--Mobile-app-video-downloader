@@ -88,6 +88,13 @@ class Prefs(context: Context) {
         get() = sp.getInt("repeat_mode", 0).coerceIn(0, 2)
         set(v) = sp.edit().putInt("repeat_mode", v.coerceIn(0, 2)).apply()
 
+    /** Video loop mode: 0=off, 1=loop all (queue, wraps around),
+     *  2=loop this video. Separate from the audio repeat mode so
+     *  looping a video never changes the music player. */
+    var videoRepeatMode: Int
+        get() = sp.getInt("video_repeat_mode", 0).coerceIn(0, 2)
+        set(v) = sp.edit().putInt("video_repeat_mode", v.coerceIn(0, 2)).apply()
+
     var wifiOnly: Boolean
         get() = sp.getBoolean("wifi_only", false)
         set(v) = sp.edit().putBoolean("wifi_only", v).apply()
