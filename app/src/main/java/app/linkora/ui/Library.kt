@@ -41,7 +41,6 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -598,6 +597,7 @@ private fun ActiveDownloadCard(
     onDelete: () -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
+    val animatedProgress = rememberAnimatedProgress(item.progress)
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(c.surface)
             .border(1.dp, c.accent.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
@@ -651,26 +651,17 @@ private fun ActiveDownloadCard(
             }
         }
         Spacer(Modifier.height(12.dp))
-        if (starting) {
-            LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth().height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
-                color = c.accent, trackColor = c.raised,
-            )
-        } else {
-            LinearProgressIndicator(
-                progress = { item.progress },
-                modifier = Modifier.fillMaxWidth().height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
-                color = c.accent, trackColor = c.raised,
-            )
-        }
+        AnimatedDownloadBar(
+            progress = item.progress,
+            active = item.state == DownloadState.DOWNLOADING,
+            indeterminate = starting,
+        )
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
                 if (starting) "Preparing streams\u2026"
                 else "${figmaBytes(item.downloadedBytes)} / ${figmaBytes(item.totalBytes)}" +
-                    " (${(item.progress * 100).toInt()}%)",
+                    " (${(animatedProgress * 100).toInt()}%)",
                 color = c.secondaryInk, fontSize = 12.5.sp, fontFamily = MonoFont,
             )
             if (speed > 0) {
@@ -725,6 +716,7 @@ private fun DownloadingSheet(
                 }
             }
             Spacer(Modifier.height(24.dp))
+            val animatedProgress = rememberAnimatedProgress(item.progress)
             Box(contentAlignment = Alignment.Center) {
                 val accent = c.accent; val track = c.raised
                 Canvas(Modifier.size(190.dp)) {
@@ -733,13 +725,20 @@ private fun DownloadingSheet(
                         topLeft = Offset(stroke / 2, stroke / 2),
                         size = Size(size.width - stroke, size.height - stroke),
                         style = Stroke(stroke, cap = StrokeCap.Round))
-                    drawArc(accent, -90f, 360f * item.progress, false,
+                    drawArc(
+                        brush = androidx.compose.ui.graphics.Brush.sweepGradient(
+                            listOf(accent, Color(0xFFFF6B4A), Color(0xFFFF2D55), accent),
+                        ),
+                        startAngle = -90f,
+                        sweepAngle = 360f * animatedProgress,
+                        useCenter = false,
                         topLeft = Offset(stroke / 2, stroke / 2),
                         size = Size(size.width - stroke, size.height - stroke),
-                        style = Stroke(stroke, cap = StrokeCap.Round))
+                        style = Stroke(stroke, cap = StrokeCap.Round),
+                    )
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("${(item.progress * 100).toInt()}%", color = c.ink,
+                    Text("${(animatedProgress * 100).toInt()}%", color = c.ink,
                         fontSize = 42.sp, fontWeight = FontWeight.ExtraBold)
                     if (speed > 0) Text("${figmaBytes(speed)}/s", color = c.accent,
                         fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -750,6 +749,12 @@ private fun DownloadingSheet(
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${item.platform.label} · ${displayFormat(item)}",
                 color = c.secondaryInk, fontSize = 13.sp)
+            Spacer(Modifier.height(16.dp))
+            AnimatedDownloadBar(
+                progress = item.progress,
+                active = item.state == DownloadState.DOWNLOADING,
+                indeterminate = starting,
+            )
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 StatBox(Modifier.weight(1f), figmaBytes(item.downloadedBytes), "Downloaded")
