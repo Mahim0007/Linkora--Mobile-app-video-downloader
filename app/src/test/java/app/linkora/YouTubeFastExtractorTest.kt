@@ -8,7 +8,6 @@ import app.linkora.engine.NewPipeDownloader
 import app.linkora.engine.OnDevice
 import app.linkora.engine.SocialFastExtractor
 import app.linkora.engine.YouTubeFastExtractor
-import app.linkora.update.Updater
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLException
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -301,11 +300,5 @@ class YouTubeFastExtractorTest {
         assertEquals("IG Reel", igPlan.media.title)
         assertEquals("https://cdn.example/reel.mp4?a=1&b=2", igPlan.tracks.first().url)
         assertEquals(1080, igPlan.tracks.first().height)
-    }
-
-    @Test
-    fun updaterSelectsMatchingAbiApk() {
-        assertEquals("app-release.apk", Updater.selectApkFilename(arrayOf("arm64-v8a")))
-        assertEquals("app-armeabi-v7a-release.apk", Updater.selectApkFilename(emptyArray()))
     }
 }

@@ -56,26 +56,17 @@ object Updater {
             ) {
                 return@withContext null
             }
-            val apkName = selectApkFilename(Build.SUPPORTED_64_BIT_ABIS)
             UpdateInfo(
                 versionName = tag,
                 notes = "Linkora $tag is ready. Update inside the app; " +
                     "your history and files stay.",
                 apkUrl = "https://github.com/Mahim0007/" +
                     "Linkora--Mobile-app-video-downloader/releases/download/" +
-                    "v$tag/$apkName",
+                    "v$tag/app-release.apk",
                 sizeBytes = 0,
             )
         }.getOrNull()
     }
-
-    /** Picks the matching release APK for 64-bit vs 32-bit Android devices (e.g. Samsung F13). */
-    internal fun selectApkFilename(supported64BitAbis: Array<String>): String =
-        if (supported64BitAbis.any { it.equals("arm64-v8a", ignoreCase = true) }) {
-            "app-release.apk"
-        } else {
-            "app-armeabi-v7a-release.apk"
-        }
 
     private fun isNewer(remote: String, current: String): Boolean {
         val r = remote.split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }

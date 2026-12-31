@@ -50,7 +50,7 @@ No account needed. History and files stay on your phone.
 | | Minimum |
 |---|---|
 | 📱 **Android version** | **Android 7.0 (Nougat, API 24)** or newer — Android 7 through 15+ |
-| 🧠 **Processor** | **64-bit ARM (`arm64-v8a`)** (`app-release.apk`) and **32-bit ARM (`armeabi-v7a`)** (`app-armeabi-v7a-release.apk`, e.g. Samsung Galaxy F13 / A13 / older budget devices) |
+| 🧠 **Processor** | **64-bit ARM (arm64-v8a)** — virtually every phone since ~2016. Very old 32-bit-only phones are not supported |
 | 🪶 **RAM** | **2 GB** minimum (4 GB recommended for the full experience) |
 | 💾 **Storage** | **~55 MB** APK download + room for your downloaded files |
 
@@ -90,10 +90,7 @@ Android App (Kotlin + Jetpack Compose + Material 3)
  │    ├── Foreground DownloadService + Media3 ExoPlayer / MediaSessionService (background audio + PiP)
  │    └── Public Download/Linkora MediaStore storage + auto-backup across app reinstalls
  │
- ├── 5. Split-ABI Distribution & CPU-Aware In-App Updater
- │    └── Separate arm64-v8a (~55 MB) & armeabi-v7a (~50 MB) release APKs + automatic ABI matching
- │
- └── 6. Optional Server Backend (FastAPI)
+ └── 5. Optional Server Backend (FastAPI)
       └── Accounts, JWT refresh-token rotation, password recovery, admin dashboard & crash telemetry
 ```
 
@@ -108,7 +105,7 @@ Android App (Kotlin + Jetpack Compose + Material 3)
 | **Queue & Storage** | Persisted Bounded-Concurrency Worker Pool | `DownloadEngine` (SQLite + `Semaphore`), `PublicDownloads` (`MediaStore`), `Backup` |
 | **Playback** | Hardware-Accelerated Media3 Session + PiP | `PlaybackService` (`MediaSessionService`), `VideoPip`, `AudioController` |
 | **UI & State** | Declarative Unidirectional State (`StateFlow` + Jetpack Compose) | `Theme.kt` (Studio Graphite + Warm Paper), `Components.kt`, `Home.kt`, `Library.kt`, `Player.kt` |
-| **Packaging** | Split-ABI Packaging (`arm64-v8a` + `armeabi-v7a`) | `app/build.gradle.kts` ABI splits + ABI-aware `Updater.kt` |
+| **Packaging** | Single-ABI Native Packaging (`arm64-v8a`) + In-App Updater | `app/build.gradle.kts`, `Updater.kt` |
 | **Optional Cloud** | Stateless REST API + Async Worker Queue (100k concurrent target) | `server/` (FastAPI, Argon2id, rate limiting, SSRF allowlist, signed URLs) |
 
 **Security:** parameterized queries (SQL-injection safe) · Argon2id password

@@ -3,7 +3,6 @@
 
   const REPO = "Mahim0007/Linkora--Mobile-app-video-downloader";
   const FALLBACK_APK = `https://github.com/${REPO}/releases/latest/download/app-release.apk`;
-  const FALLBACK_APK_32 = `https://github.com/${REPO}/releases/latest/download/app-armeabi-v7a-release.apk`;
   const RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
 
   const root = document.documentElement;
@@ -89,7 +88,7 @@
   // a rate-limited API never shows a stale hardcoded version.
   const RELEASE_CACHE_KEY = "linkora-latest-release";
 
-  function applyRelease(tag, sizeBytes, downloadUrl, downloadUrl32) {
+  function applyRelease(tag, sizeBytes, downloadUrl) {
     if (tag) {
       document.querySelectorAll("[data-release-version]").forEach((el) => {
         el.textContent = tag;
@@ -108,15 +107,11 @@
     document.querySelectorAll("[data-apk-link]").forEach((link) => {
       link.setAttribute("href", url);
     });
-    const url32 = downloadUrl32 || FALLBACK_APK_32;
-    document.querySelectorAll("[data-apk-32-link]").forEach((link) => {
-      link.setAttribute("href", url32);
-    });
   }
 
   try {
     const cached = JSON.parse(localStorage.getItem(RELEASE_CACHE_KEY) || "null");
-    if (cached) applyRelease(cached.tag, cached.size, cached.url, cached.url32);
+    if (cached) applyRelease(cached.tag, cached.size, cached.url);
   } catch (_) {}
 
   async function loadLatestRelease() {
@@ -129,16 +124,12 @@
       const data = await res.json();
       const tag = typeof data.tag_name === "string" ? data.tag_name : "";
       const assets = Array.isArray(data.assets) ? data.assets : [];
-      const apk =
-        assets.find((a) => a.name === "app-release.apk") ||
-        assets.find((a) => typeof a.name === "string" && a.name.endsWith(".apk") && !a.name.includes("armeabi-v7a"));
-      const apk32 = assets.find((a) => typeof a.name === "string" && a.name.includes("armeabi-v7a") && a.name.endsWith(".apk"));
+      const apk = assets.find((a) => typeof a.name === "string" && a.name.endsWith(".apk"));
       const size = apk && typeof apk.size === "number" ? apk.size : 0;
       const url = apk && apk.browser_download_url ? apk.browser_download_url : FALLBACK_APK;
-      const url32 = apk32 && apk32.browser_download_url ? apk32.browser_download_url : FALLBACK_APK_32;
-      applyRelease(tag, size, url, url32);
+      applyRelease(tag, size, url);
       try {
-        localStorage.setItem(RELEASE_CACHE_KEY, JSON.stringify({ tag, size, url, url32 }));
+        localStorage.setItem(RELEASE_CACHE_KEY, JSON.stringify({ tag, size, url }));
       } catch (_) {}
     } catch (_) {
       // Cached / static fallback links remain fully functional.
