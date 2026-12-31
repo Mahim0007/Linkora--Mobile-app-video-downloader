@@ -69,6 +69,8 @@ data class DownloadItem(
      *  again at transfer time and take the recommended format of [kind]"
      *  (playlist items are queued this way, without resolving each first). */
     val formatId: String = "",
+    /** "Save directly to Photos/Music" toggle chosen at enqueue time. */
+    val saveToGallery: Boolean = false,
 ) {
     val progress: Float
         get() = if (totalBytes > 0) (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
