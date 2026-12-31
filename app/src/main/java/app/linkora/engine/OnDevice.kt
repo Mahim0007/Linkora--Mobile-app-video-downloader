@@ -937,10 +937,6 @@ object OnDevice {
             }
         }
         if (json == null) {
-                lastError = errors.values.firstOrNull() ?: lastError
-            }
-        }
-        if (json == null) {
             val e = lastError ?: IOException("Could not read this link.")
             val msg = e.message.orEmpty()
             val kind = if ("private" in msg.lowercase() ||
