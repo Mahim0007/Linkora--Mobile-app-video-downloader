@@ -11,11 +11,14 @@ Downloads run **on-device** (bundled yt-dlp + FFmpeg engine, SnapTube-style) —
 No account needed. History and files stay on your phone.
 
 [![Android Build](https://github.com/Mahim0007/Linkora--Mobile-app-video-downloader/actions/workflows/android.yml/badge.svg)](https://github.com/Mahim0007/Linkora--Mobile-app-video-downloader/actions/workflows/android.yml)
+[![Website](https://img.shields.io/badge/website-Download%20Linkora-E0342B?logo=googlechrome&logoColor=white)](https://mahim0007.github.io/Linkora--Mobile-app-video-downloader/)
 ![Platform](https://img.shields.io/badge/platform-Android-3DDC84?logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white)
 ![APK size](https://img.shields.io/badge/release%20APK-~55%20MB-E1306C)
 ![Min Android](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?logo=android&logoColor=white)
 ![Min RAM](https://img.shields.io/badge/runs%20on-2%20GB%20RAM-101012)
+
+[**🌐 Download Page & App Preview**](https://mahim0007.github.io/Linkora--Mobile-app-video-downloader/)
 
 </div>
 
