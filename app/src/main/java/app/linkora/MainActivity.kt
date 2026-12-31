@@ -169,6 +169,7 @@ private fun LinkoraRoot(
         var infoPage by remember { mutableStateOf(InfoPage.ABOUT) }
         var infoReturn by remember { mutableStateOf(Screen.PROFILE) }
         var storageReturn by remember { mutableStateOf(Screen.PROFILE) }
+        var settingsReturn by remember { mutableStateOf(Screen.PROFILE) }
         var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
         var updateProgress by remember { mutableStateOf<Float?>(null) }
         var updateError by remember { mutableStateOf<String?>(null) }
@@ -193,6 +194,27 @@ private fun LinkoraRoot(
         LaunchedEffect(screen, tab) {
             if (screen != Screen.MAIN || tab != Tab.PLAYER) {
                 playerFullscreen = false
+            }
+        }
+        // Screen transition (e.g. Home gear -> Settings): the new
+        // screen slides in from the right with a fade. MAIN keeps
+        // its own tab animation, splash/onboarding stay still.
+        val screenAnim = remember { Animatable(1f) }
+        var prevScreen by remember { mutableStateOf(screen) }
+        LaunchedEffect(screen) {
+            if (screen != prevScreen) {
+                prevScreen = screen
+                if (screen != Screen.MAIN &&
+                    screen != Screen.SPLASH &&
+                    screen != Screen.ONBOARDING
+                ) {
+                    screenAnim.snapTo(0f)
+                    screenAnim.animateTo(
+                        1f, tween(360, easing = FastOutSlowInEasing),
+                    )
+                } else {
+                    screenAnim.snapTo(1f)
+                }
             }
         }
 
@@ -399,12 +421,16 @@ private fun LinkoraRoot(
         // (auth form included) above the keyboard, and scrollable
         // forms then bring the focused field into view.
         val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        val screenSlidePx = with(LocalDensity.current) { 56.dp.toPx() }
         Box(
             Modifier.fillMaxSize().then(
                 if (playerFullscreen) Modifier
                 else Modifier.statusBarsPadding().navigationBarsPadding()
                     .imePadding()
-            )
+            ).graphicsLayer {
+                alpha = 0.3f + 0.7f * screenAnim.value
+                translationX = (1f - screenAnim.value) * screenSlidePx
+            }
         ) {
         when (screen) {
             Screen.SPLASH -> SplashScreen()
@@ -481,7 +507,10 @@ private fun LinkoraRoot(
                     scope.launch { app.api.logout() }
                     email = null
                 },
-                onSettings = { screen = Screen.SETTINGS },
+                onSettings = {
+                    settingsReturn = Screen.PROFILE
+                    screen = Screen.SETTINGS
+                },
                 onHistory = { screen = Screen.MAIN; tab = Tab.LIBRARY },
                 onToggleTheme = {
                     themeMode = if (themeMode == ThemeMode.DARK) ThemeMode.LIGHT else ThemeMode.DARK
@@ -521,7 +550,7 @@ private fun LinkoraRoot(
             Screen.SETTINGS -> SettingsScreen(
                 prefs = app.prefs, themeMode = themeMode,
                 onThemeChange = { themeMode = it; app.prefs.themeMode = it },
-                onBack = { screen = Screen.PROFILE },
+                onBack = { screen = settingsReturn },
                 onOpenStorage = {
                     storageReturn = Screen.SETTINGS; screen = Screen.STORAGE
                 },
@@ -570,6 +599,10 @@ private fun LinkoraRoot(
                             recent = doneItems,
                             onOpenLibrary = { tab = Tab.LIBRARY },
                             onOpenProfile = { screen = Screen.PROFILE },
+                            onOpenSettings = {
+                                settingsReturn = Screen.MAIN
+                                screen = Screen.SETTINGS
+                            },
                             // Signed in: account avatar. Guest:
                             // phone-tied avatar from the first
                             // entry, identical after reinstall.
