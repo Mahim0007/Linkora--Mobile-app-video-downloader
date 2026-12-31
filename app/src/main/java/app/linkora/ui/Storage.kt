@@ -1,5 +1,7 @@
 package app.linkora.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.os.Environment
 import android.os.StatFs
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -72,6 +75,16 @@ private fun dirSize(file: File?): Long {
     if (file == null || !file.exists()) return 0
     if (file.isFile) return file.length()
     return file.listFiles()?.sumOf { dirSize(it) } ?: 0
+}
+
+/** Finished download files in the folder. In-progress .part/.ytdl
+ *  files are excluded: they belong to the live queue, never to a
+ *  storage cleanup. */
+private fun finishedDownloadFiles(context: Context): List<File> {
+    val dir = File(downloadFolderPath(context))
+    return dir.listFiles()?.filter {
+        it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl")
+    } ?: emptyList()
 }
 
 private fun clearDir(file: File?) {
@@ -249,9 +262,18 @@ fun StorageScreen(
         it.state == DownloadState.DONE || it.state == DownloadState.FAILED ||
             it.state == DownloadState.CANCELLED
     }
-    val downloadsBytes = saved.sumOf { it.totalBytes }
+    // DB totalBytes can be an estimate (or 0); the folder on disk is
+    // the truth for the ring, the stat and "delete all". Files left
+    // behind by Clear history (metadata removed, files kept) are
+    // orphans: still counted, and still deletable from here.
+    val dbDownloadsBytes = saved.sumOf { it.totalBytes }
+    var folderBytes by remember { mutableStateOf<Long?>(null) }
+    var orphanFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    val downloadsBytes = folderBytes ?: dbDownloadsBytes
+    val orphanBytes = orphanFiles.sumOf { it.length() }
 
     var cacheBytes by remember { mutableStateOf<Long?>(null) }
+    var clearingCache by remember { mutableStateOf(false) }
     var cacheRefresh by remember { mutableStateOf(0) }
     var message by remember { mutableStateOf<String?>(null) }
     var confirmClearHistory by remember { mutableStateOf(false) }
@@ -262,6 +284,18 @@ fun StorageScreen(
             dirSize(context.cacheDir) + dirSize(context.externalCacheDir)
         }
     }
+    // Re-scan the real folder whenever the item list changes (a
+    // download finished, history cleared, delete-all ran).
+    LaunchedEffect(items, cacheRefresh) {
+        val known = saved.mapNotNull { it.filePath }.toSet()
+        val (bytes, orphans) = withContext(Dispatchers.IO) {
+            val files = finishedDownloadFiles(context)
+            files.sumOf { it.length() } to
+                files.filter { it.absolutePath !in known }
+        }
+        folderBytes = bytes
+        orphanFiles = orphans
+    }
 
     LazyColumn(
         Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 20.dp),
@@ -271,7 +305,8 @@ fun StorageScreen(
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = c.ink,
-                    modifier = Modifier.size(26.dp).clickable { onBack() })
+                    modifier = Modifier.size(40.dp).clip(CircleShape)
+                        .clickable { onBack() }.padding(7.dp))
                 Spacer(Modifier.width(14.dp))
                 Column {
                     Text("Storage & cache", color = c.ink, fontSize = 21.sp,
@@ -299,7 +334,11 @@ fun StorageScreen(
             ) {
                 StorageStatRow(
                     Icons.Filled.Storage, "Downloads",
-                    "${saved.size} saved ${if (saved.size == 1) "file" else "files"}",
+                    "${saved.size} saved ${if (saved.size == 1) "file" else "files"}" +
+                        if (orphanFiles.isNotEmpty())
+                            " · ${orphanFiles.size} unlisted " +
+                                "(${formatStorageBytes(orphanBytes)})"
+                        else "",
                     formatStorageBytes(downloadsBytes),
                 )
                 Spacer(Modifier.height(16.dp))
@@ -319,7 +358,15 @@ fun StorageScreen(
         item {
             Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(c.surface)
-                    .border(1.dp, c.border, RoundedCornerShape(22.dp)).padding(18.dp),
+                    .border(1.dp, c.border, RoundedCornerShape(22.dp))
+                    .clickable {
+                        val cm = context.getSystemService(
+                            Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText(
+                            "Linkora download folder", downloadFolderPath(context)))
+                        message = "Download folder path copied."
+                    }
+                    .padding(18.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.Folder, null, tint = c.secondaryInk,
@@ -337,7 +384,8 @@ fun StorageScreen(
                 Text(
                     "This is Linkora's private app folder on this phone. " +
                         "Files appear in the Library and can be shared from " +
-                        "there. Uninstalling Linkora removes this folder.",
+                        "there. Uninstalling Linkora removes this folder. " +
+                        "Tap to copy the path.",
                     color = c.mutedInk, fontSize = 12.5.sp, lineHeight = 18.sp,
                 )
             }
@@ -353,16 +401,29 @@ fun StorageScreen(
             ) {
                 StorageActionRow(
                     Icons.Filled.CleaningServices, "Clear cache",
-                    "Frees ${cacheBytes?.let { formatStorageBytes(it) } ?: "…"} · " +
+                    if (clearingCache) "Clearing…"
+                    else "Frees ${cacheBytes?.let { formatStorageBytes(it) } ?: "…"} · " +
                         "downloads are not touched",
-                    enabled = (cacheBytes ?: 0) > 0, destructive = false,
+                    enabled = !clearingCache && (cacheBytes ?: 0) > 0,
+                    destructive = false,
                 ) {
+                    clearingCache = true
                     scope.launch {
-                        withContext(Dispatchers.IO) {
+                        val remaining = withContext(Dispatchers.IO) {
                             clearDir(context.cacheDir)
                             clearDir(context.externalCacheDir)
+                            dirSize(context.cacheDir) +
+                                dirSize(context.externalCacheDir)
                         }
-                        message = "Cache cleared. Your downloads are untouched."
+                        // A file in use can survive the sweep; say so
+                        // instead of always claiming success.
+                        message = if (remaining <= 0)
+                            "Cache cleared. Your downloads are untouched."
+                        else
+                            "Cache mostly cleared — " +
+                                "${formatStorageBytes(remaining)} is still " +
+                                "in use and will clear later."
+                        clearingCache = false
                         cacheRefresh++
                     }
                 }
@@ -373,9 +434,13 @@ fun StorageScreen(
                 ) { confirmClearHistory = true }
                 StorageActionRow(
                     Icons.Filled.Delete, "Delete all downloads",
-                    "Deletes ${saved.size} saved files " +
-                        "(${formatStorageBytes(downloadsBytes)}) permanently",
-                    enabled = saved.isNotEmpty(), destructive = true,
+                    "Deletes ${saved.size + orphanFiles.size} files " +
+                        "(${formatStorageBytes(downloadsBytes)}) permanently" +
+                        if (orphanFiles.isNotEmpty())
+                            ", including ${orphanFiles.size} unlisted"
+                        else "",
+                    enabled = saved.isNotEmpty() || orphanFiles.isNotEmpty(),
+                    destructive = true,
                 ) { confirmDeleteAll = true }
             }
             if (message != null) {
@@ -418,17 +483,34 @@ fun StorageScreen(
             title = { Text("Delete all downloads?") },
             text = {
                 Text(
-                    "All ${saved.size} saved files " +
+                    "All ${saved.size + orphanFiles.size} download files " +
                         "(${formatStorageBytes(downloadsBytes)}) will be " +
                         "permanently deleted from this phone, along with " +
-                        "their history entries. This cannot be undone."
+                        "their history entries" +
+                        if (orphanFiles.isNotEmpty())
+                            ", including ${orphanFiles.size} files no longer " +
+                                "listed in the Library (left by Clear history)"
+                        else "" +
+                        ". Downloads still in progress are not touched. " +
+                        "This cannot be undone."
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDeleteAll = false
+                    // Snapshot orphans first: the callback removes
+                    // saved files + history; the sweep then removes
+                    // only the unlisted files seen at confirm time,
+                    // so a download finishing right now is safe.
+                    val orphans = orphanFiles
                     onDeleteAllDownloads()
-                    message = "All downloads deleted."
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            orphans.forEach { runCatching { it.delete() } }
+                        }
+                        message = "All downloads deleted."
+                        cacheRefresh++
+                    }
                 }) {
                     Text("Delete all", color = c.accent, fontWeight = FontWeight.Bold)
                 }
@@ -488,7 +570,8 @@ private fun StorageActionRow(
         Column(Modifier.weight(1f)) {
             Text(title, color = titleColor, fontWeight = FontWeight.SemiBold,
                 fontSize = 15.5.sp)
-            Text(subtitle, color = c.secondaryInk, fontSize = 12.5.sp)
+            Text(subtitle, color = if (enabled) c.secondaryInk else c.mutedInk,
+                fontSize = 12.5.sp)
         }
     }
 }
