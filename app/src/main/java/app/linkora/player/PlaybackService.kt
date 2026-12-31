@@ -215,12 +215,35 @@ private class ArtworkBitmapLoader(
     override fun supportsMimeType(mimeType: String): Boolean =
         mimeType.startsWith("image/")
 
+    // Media3 1.5.1 BitmapLoader also requires decodeBitmap for
+    // embedded artworkData. Decode on the same executor (never on
+    // the caller's thread) with the same size cap/downscale as
+    // fetched artwork; failures complete exceptionally so Media3
+    // falls back to the generic icon.
+    override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> {
+        if (data.isEmpty() || data.size > MAX_ARTWORK_BYTES) {
+            return Futures.immediateFailedFuture(
+                IllegalArgumentException(
+                    "Artwork data empty or too large: ${data.size} bytes"))
+        }
+        val future = SettableFuture.create<Bitmap>()
+        executor.execute {
+            val bitmap = runCatching { decodeBytes(data) }.getOrNull()
+            if (bitmap != null) {
+                future.set(bitmap)
+            } else {
+                future.setException(
+                    IllegalStateException("Artwork decode failed"))
+            }
+        }
+        return future
+    }
+
     override fun loadBitmapFromMetadata(
         metadata: MediaMetadata,
     ): ListenableFuture<Bitmap>? {
         metadata.artworkData?.let { data ->
-            val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size)
-            if (bitmap != null) return Futures.immediateFuture(bitmap)
+            if (data.isNotEmpty()) return decodeBitmap(data)
         }
         return metadata.artworkUri?.let { loadBitmap(it) }
     }
@@ -264,9 +287,13 @@ private class ArtworkBitmapLoader(
                     ?.use { it.readBytes() } ?: return null
             else -> return null
         }
+        return decodeBytes(bytes)
+    }
+
+    /** Decode bounds first, then downscale: notification artwork
+     *  is shown small, a full-size thumbnail would waste RAM. */
+    private fun decodeBytes(bytes: ByteArray): Bitmap? {
         if (bytes.isEmpty() || bytes.size > MAX_ARTWORK_BYTES) return null
-        // Decode bounds first, then downscale: notification artwork
-        // is shown small, a full-size thumbnail would waste RAM.
         val bounds = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
         }
