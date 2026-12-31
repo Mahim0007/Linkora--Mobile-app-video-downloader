@@ -86,6 +86,7 @@ object Backup {
                 prefs.notifyComplete = p.optBoolean("notifyComplete", true)
                 prefs.queueAlerts = p.optBoolean("queueAlerts", true)
                 prefs.repeatMode = p.optInt("repeatMode", 0)
+                prefs.videoRepeatMode = p.optInt("videoRepeatMode", 0)
                 prefs.wifiOnly = p.optBoolean("wifiOnly", false)
                 prefs.serverUrl = p.optString("serverUrl", "")
                 // Same device id + avatar seed: the phone is recognised
@@ -225,6 +226,7 @@ object Backup {
             .put("notifyComplete", prefs.notifyComplete)
             .put("queueAlerts", prefs.queueAlerts)
             .put("repeatMode", prefs.repeatMode)
+            .put("videoRepeatMode", prefs.videoRepeatMode)
             .put("wifiOnly", prefs.wifiOnly)
             .put("serverUrl", prefs.serverUrl)
             .put("deviceId", prefs.deviceId)
