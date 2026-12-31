@@ -47,6 +47,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +70,7 @@ import app.linkora.net.ResolveResult
 import app.linkora.theme.LinkoraTheme
 import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.ThemeMode
+import app.linkora.ui.AnimatedDownloadBar
 import app.linkora.ui.AuthScreen
 import app.linkora.ui.BottomNav
 import app.linkora.ui.HomeScreen
@@ -169,6 +174,22 @@ private fun LinkoraRoot(
         var updateError by remember { mutableStateOf<String?>(null) }
         // True fullscreen: hide bottom nav + safe-area padding.
         var playerFullscreen by remember { mutableStateOf(false) }
+        // Tab switch animation: content slides in from the side
+        // of the tab you came from, with a fade. Single content
+        // (no duplicate composition), so the player is untouched.
+        val tabAnim = remember { Animatable(1f) }
+        var prevTabOrdinal by remember { mutableStateOf(tab.ordinal) }
+        var tabSlideDir by remember { mutableStateOf(1f) }
+        LaunchedEffect(tab) {
+            if (tab.ordinal != prevTabOrdinal) {
+                tabSlideDir = if (tab.ordinal > prevTabOrdinal) 1f else -1f
+                prevTabOrdinal = tab.ordinal
+                tabAnim.snapTo(0f)
+                tabAnim.animateTo(
+                    1f, tween(320, easing = FastOutSlowInEasing),
+                )
+            }
+        }
         LaunchedEffect(screen, tab) {
             if (screen != Screen.MAIN || tab != Tab.PLAYER) {
                 playerFullscreen = false
@@ -516,7 +537,14 @@ private fun LinkoraRoot(
                     if (!playerFullscreen && !imeVisible) BottomNav(tab) { tab = it }
                 },
             ) { padding ->
-                Box(Modifier.padding(padding)) {
+                val slidePx = with(LocalDensity.current) { 48.dp.toPx() }
+                Box(
+                    Modifier.padding(padding).graphicsLayer {
+                        alpha = 0.35f + 0.65f * tabAnim.value
+                        translationX = (1f - tabAnim.value) *
+                            tabSlideDir * slidePx
+                    },
+                ) {
                     when (tab) {
                         Tab.GRAB -> HomeScreen(
                             state = homeState,
@@ -650,10 +678,7 @@ private fun LinkoraRoot(
                         )
                         if (updateProgress != null) {
                             Spacer(Modifier.height(16.dp))
-                            LinearProgressIndicator(
-                                progress = { updateProgress ?: 0f },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            AnimatedDownloadBar(progress = updateProgress ?: 0f)
                             Spacer(Modifier.height(8.dp))
                             Text("Downloading… ${((updateProgress ?: 0f) * 100).toInt()}%")
                         }
