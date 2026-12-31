@@ -398,7 +398,7 @@ class DownloadEngine(
         // Chosen height, so a 403 fallback client that lacks the exact
         // formatId can take the best format at the same height instead
         // of failing (or silently grabbing a different resolution).
-        val height = Regex("""(\d{3,4})p""").find(format.detail)
+        val height = Regex("""(\d{3,4})p""").find(format.detail + " " + format.label)
             ?.groupValues?.get(1)?.toIntOrNull()
             ?: when {
                 format.label.contains("4K", true) -> 2160
