@@ -43,8 +43,12 @@ object YouTubeFastExtractor {
 
     /** 3 MB Range chunks avoid YouTube's single-connection bandwidth throttling. */
     private const val CHUNK_BYTES = 3L * 1024L * 1024L
-    /** Safe parallel segment ceiling (3-4 keeps speed high without triggering HTTP 429). */
-    internal const val MAX_PARALLEL_CHUNKS = 4
+    /** 1 MB initial probe detects Range support early without stalling near 30%. */
+    private const val PROBE_BYTES = 1L * 1024L * 1024L
+    /** Streams at or below 8 MB download sequentially to skip thread-pool/prealloc overhead. */
+    private const val PARALLEL_MIN_BYTES = 8L * 1024L * 1024L
+    /** Safe parallel segment ceiling (3 avoids YouTube CDN soft-throttling and HTTP 429). */
+    internal const val MAX_PARALLEL_CHUNKS = 3
     private const val PLAN_TTL_MS = 45L * 60L * 1000L
 
     private val VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{6,20}$")
@@ -797,18 +801,22 @@ object YouTubeFastExtractor {
             Collections.synchronizedSet(HashSet())
         }
 
-        // Probe first chunk (0..CHUNK_BYTES-1) to detect 206 Partial Content + total size.
-        val probeEnd = if (expectedBytes > 0L) min(CHUNK_BYTES - 1L, expectedBytes - 1L) else CHUNK_BYTES - 1L
+        // Small known streams (<= 8 MB) run in a single unbroken request to avoid
+        // the mid-download pause from thread-pool startup and file pre-allocation.
+        val singlePassSmall = expectedBytes in 1L..PARALLEL_MIN_BYTES
+        val probeEnd = if (expectedBytes > 0L) min(PROBE_BYTES - 1L, expectedBytes - 1L) else PROBE_BYTES - 1L
         var totalBytes = if (expectedBytes > 0L) expectedBytes else -1L
+        var isPartial = false
         var useParallel = false
         var firstChunkBytesWritten = 0L
 
-        val probeReq = Request.Builder()
+        val probeReqBuilder = Request.Builder()
             .url(streamUrl)
             .header("User-Agent", NewPipeDownloader.DEFAULT_USER_AGENT)
-            .header("Range", "bytes=0-$probeEnd")
-            .build()
-        val probeCall = client.newCall(probeReq)
+        if (!singlePassSmall) {
+            probeReqBuilder.header("Range", "bytes=0-$probeEnd")
+        }
+        val probeCall = client.newCall(probeReqBuilder.build())
         callsForItem.add(probeCall)
         try {
             probeCall.execute().use { resp ->
@@ -818,6 +826,7 @@ object YouTubeFastExtractor {
                 }
                 val body = resp.body ?: throw IOException("Empty stream body")
                 if (code == 206) {
+                    isPartial = true
                     parseTotalFromContentRange(resp.header("Content-Range"))
                         ?.takeIf { it > 0L }
                         ?.let { totalBytes = it }
@@ -838,7 +847,7 @@ object YouTubeFastExtractor {
                         }
                         out.flush()
                     }
-                    useParallel = totalBytes > firstChunkBytesWritten
+                    useParallel = totalBytes > PARALLEL_MIN_BYTES && totalBytes > firstChunkBytesWritten
                 } else {
                     // Server ignored Range (200 OK): stream sequentially in one pass.
                     val len = body.contentLength()
@@ -866,7 +875,42 @@ object YouTubeFastExtractor {
             callsForItem.remove(probeCall)
         }
 
-        if (useParallel && totalBytes > firstChunkBytesWritten) {
+        if (isPartial && !useParallel && totalBytes > firstChunkBytesWritten) {
+            // Unknown-size small stream (<= 8 MB): finish sequentially with zero thread-pool overhead.
+            val remReq = Request.Builder()
+                .url(streamUrl)
+                .header("User-Agent", NewPipeDownloader.DEFAULT_USER_AGENT)
+                .header("Range", "bytes=$firstChunkBytesWritten-${totalBytes - 1L}")
+                .build()
+            val remCall = client.newCall(remReq)
+            callsForItem.add(remCall)
+            try {
+                remCall.execute().use { resp ->
+                    if (resp.code != 206) {
+                        throw StreamHttpException(resp.code, "Stream HTTP ${resp.code}")
+                    }
+                    val body = resp.body ?: throw IOException("Empty stream body")
+                    val buf = ByteArray(32 * 1024)
+                    var doneNow = firstChunkBytesWritten
+                    FileOutputStream(partFile, true).use { out ->
+                        val input = body.byteStream()
+                        while (true) {
+                            if (isCancelled() || Thread.currentThread().isInterrupted) {
+                                throw IOException("Download cancelled.")
+                            }
+                            val n = input.read(buf)
+                            if (n == -1) break
+                            out.write(buf, 0, n)
+                            doneNow += n
+                            onProgress((doneNow.toFloat() * 100f / totalBytes.toFloat()).coerceIn(0f, 100f))
+                        }
+                        out.flush()
+                    }
+                }
+            } finally {
+                callsForItem.remove(remCall)
+            }
+        } else if (useParallel && totalBytes > firstChunkBytesWritten) {
             val remaining = buildByteSegments(totalBytes, CHUNK_BYTES, firstChunkBytesWritten)
             val workers = min(MAX_PARALLEL_CHUNKS, remaining.size)
             val writtenCounter = AtomicLong(firstChunkBytesWritten)
@@ -939,7 +983,6 @@ object YouTubeFastExtractor {
                 latch.await()
             } finally {
                 pool.shutdownNow()
-                runCatching { channel.force(false) }
                 runCatching { channel.close() }
                 runCatching { raf.close() }
             }
