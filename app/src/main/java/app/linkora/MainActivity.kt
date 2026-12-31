@@ -60,7 +60,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import app.linkora.data.DownloadItem
 import app.linkora.data.FormatOption
 import app.linkora.data.ResolvedMedia
@@ -69,6 +68,7 @@ import app.linkora.data.DownloadState
 import app.linkora.data.MediaKind
 import app.linkora.data.Platform
 import app.linkora.download.DownloadService
+import app.linkora.download.PublicDownloads
 import app.linkora.net.ResolveResult
 import app.linkora.player.VideoPip
 import app.linkora.theme.LinkoraTheme
@@ -97,7 +97,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.File
 
 private enum class Screen { SPLASH, ONBOARDING, MAIN, AUTH, PROFILE, SETTINGS, INFO, STORAGE, DOWNLOADS }
 
@@ -419,14 +418,11 @@ private fun LinkoraRoot(
 
         fun shareItem(item: DownloadItem) {
             val path = item.filePath ?: return
-            val file = File(path)
-            if (!file.exists()) {
+            if (!PublicDownloads.exists(context, path)) {
                 Toast.makeText(context, "File not found on device", Toast.LENGTH_SHORT).show()
                 return
             }
-            val uri: Uri = FileProvider.getUriForFile(
-                context, "app.linkora.fileprovider", file
-            )
+            val uri: Uri = PublicDownloads.shareUri(context, path)
             val mime = when {
                 item.kind == MediaKind.AUDIO && item.ext.equals("mp3", true) ->
                     "audio/mpeg"
@@ -455,15 +451,12 @@ private fun LinkoraRoot(
 
         fun openWithItem(item: DownloadItem) {
             val path = item.filePath
-            val file = path?.let { File(it) }
-            if (file == null || !file.exists()) {
+            if (path == null || !PublicDownloads.exists(context, path)) {
                 Toast.makeText(context, "File not found on device",
                     Toast.LENGTH_SHORT).show()
                 return
             }
-            val uri: Uri = FileProvider.getUriForFile(
-                context, "app.linkora.fileprovider", file
-            )
+            val uri: Uri = PublicDownloads.shareUri(context, path)
             val mime = when {
                 item.kind == MediaKind.AUDIO -> "audio/*"
                 item.ext.equals("mp4", true) -> "video/mp4"
@@ -535,9 +528,7 @@ private fun LinkoraRoot(
                         app.linkora.player.AudioController.onItemsDeleted(
                             context, doneItems.map { it.id })
                         doneItems.forEach { item ->
-                            item.filePath?.let { path ->
-                                runCatching { File(path).delete() }
-                            }
+                            PublicDownloads.delete(context, item.filePath)
                             app.db.delete(item.id)
                         }
                         app.engine.refresh()
