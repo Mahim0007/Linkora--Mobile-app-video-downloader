@@ -21,7 +21,10 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -124,6 +127,41 @@ object OnDevice {
         }?.json
     }
 
+    // The same info JSON also lives on disk (cacheDir, 90 min TTL) so
+    // re-pasting a link after the app was killed/swiped away is
+    // still instant instead of a fresh 5-15 s extraction. Stream
+    // URLs inside expire after a few hours, same TTL reasoning as
+    // the in-memory cache; a dead stream falls back to re-extract.
+    private fun infoCacheFile(context: Context, url: String): File {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(cacheKey(url).toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return File(File(context.cacheDir, "info-cache"), "$digest.json")
+    }
+
+    private fun diskInfo(context: Context, url: String): String? =
+        runCatching {
+            val f = infoCacheFile(context, url)
+            if (!f.isFile ||
+                System.currentTimeMillis() - f.lastModified() > 90 * 60 * 1000
+            ) null else f.readText().takeIf { it.startsWith("{") }
+        }.getOrNull()
+
+    private fun putInfo(context: Context, url: String, json: String) {
+        synchronized(infoCache) {
+            infoCache[cacheKey(url)] = CachedInfo(System.currentTimeMillis(), json)
+        }
+        runCatching {
+            val f = infoCacheFile(context, url)
+            f.parentFile?.mkdirs()
+            f.writeText(json)
+            // Keep the disk cache small on low-storage phones.
+            f.parentFile?.listFiles()
+                ?.sortedByDescending { it.lastModified() }
+                ?.drop(32)?.forEach { it.delete() }
+        }
+    }
+
     data class QuickPreview(val title: String, val author: String, val thumbnailUrl: String?)
 
     /**
@@ -136,7 +174,7 @@ object OnDevice {
             val encoded = URLEncoder.encode(url, "UTF-8")
             val conn = URL("https://www.youtube.com/oembed?url=$encoded&format=json")
                 .openConnection() as HttpURLConnection
-            conn.connectTimeout = 4000; conn.readTimeout = 4000
+            conn.connectTimeout = 2500; conn.readTimeout = 2500
             conn.setRequestProperty("User-Agent", "Linkora")
             if (conn.responseCode != 200) return null
             val j = JSONObject(conn.inputStream.bufferedReader().readText())
@@ -339,11 +377,20 @@ object OnDevice {
     private fun updateYtDlp(context: Context): Boolean {
         if (!ensureInit(context)) return false
         synchronized(updateLock) {
-            val before = ytDlpVersion(context)
+            // Stored version, not a --version exec: each Python
+            // startup costs ~1 s on a low-end phone and the stored
+            // value is what the freshness gate already judged by.
+            val before = storedEngineVersion(context)
             engineVersion = before
             Log.i("LinkoraEngine", "yt-dlp before update: $before")
             return try {
-                val tmp = File(context.cacheDir, "yt-dlp-nightly.tmp")
+                // Temp file NEXT TO the target so the swap below is
+                // an atomic rename: a resolve/download already
+                // running keeps the old inode, new ones get the new
+                // engine, nobody reads a half-copied file.
+                val targetDir = ytdlpFile(context).parentFile
+                targetDir?.mkdirs()
+                val tmp = File(targetDir, "yt-dlp-nightly.tmp")
                 val conn = URL(
                     "https://github.com/yt-dlp/yt-dlp-nightly-builds/" +
                         "releases/latest/download/yt-dlp"
@@ -368,8 +415,13 @@ object OnDevice {
                 target.parentFile?.mkdirs()
                 val backup = File(target.parentFile, "yt-dlp.bak")
                 if (target.exists()) target.copyTo(backup, overwrite = true)
-                tmp.copyTo(target, overwrite = true)
-                tmp.delete()
+                tmp.setExecutable(true, false)
+                if (!tmp.renameTo(target)) {
+                    // Same-directory rename should not fail; fall
+                    // back to copy so the update still lands.
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
                 val after = ytDlpVersion(context)
                 if (after == null || ytDlpTooOld(after)) {
                     if (backup.exists()) backup.copyTo(target, overwrite = true)
@@ -394,12 +446,24 @@ object OnDevice {
         }
     }
 
+    private val bgUpdateRunning = AtomicBoolean(false)
+    @Volatile private var lastBgUpdateAttemptAt = 0L
+
     /**
-     * Gate for resolve/download/search: if the engine is too old,
-     * the app was just updated, or a day passed, update FIRST and
-     * block until done. If the engine is too old and the update
-     * fails, throw a visible error instead of silently failing
-     * every download with a stale extractor.
+     * Gate for resolve/download/search. Only a genuinely too-old
+     * engine (bundled 2025.11.12, pre-SABR) blocks: update first,
+     * and if that fails throw a visible error instead of silently
+     * failing every download with a stale extractor.
+     *
+     * A merely stale (>24 h) engine or a fresh app update must NOT
+     * block the user's fetch: that used to put a full ~3 MB engine
+     * download + verification in front of the first paste of the
+     * day / after every app update - a big chunk of the reported
+     * 10-15 s fetching time. Those updates now run in the
+     * background (atomic-rename swap, see updateYtDlp) while the
+     * current, still-usable engine serves the fetch; the daily
+     * latest-engine requirement is unchanged, it just no longer
+     * sits on the critical path.
      */
     fun ensureEngineFresh(context: Context) {
         if (!ensureInit(context)) return
@@ -412,14 +476,31 @@ object OnDevice {
         val stale = System.currentTimeMillis() -
             prefs.getLong("ytdlp_updated_at", 0L) > 24L * 3600 * 1000
         if (!tooOld && !appUpdated && !stale) return
-        val ok = updateYtDlp(context.applicationContext)
-        if (!ok && tooOld) {
-            throw IOException(
-                "Download engine is outdated (${current ?: "unknown"}) and " +
-                    "could not update: ${engineUpdateError ?: "network error"}. " +
-                    "Check your connection and try again."
-            )
+        if (tooOld) {
+            val ok = updateYtDlp(context.applicationContext)
+            if (!ok) {
+                throw IOException(
+                    "Download engine is outdated (${current ?: "unknown"}) and " +
+                        "could not update: ${engineUpdateError ?: "network error"}. " +
+                        "Check your connection and try again."
+                )
+            }
+            return
         }
+        // Background refresh, at most one at a time and not more
+        // than one attempt per 10 min if it keeps failing.
+        val now = System.currentTimeMillis()
+        if (now - lastBgUpdateAttemptAt < 10L * 60 * 1000) return
+        if (!bgUpdateRunning.compareAndSet(false, true)) return
+        lastBgUpdateAttemptAt = now
+        val appContext = context.applicationContext
+        Thread {
+            try {
+                updateYtDlp(appContext)
+            } finally {
+                bgUpdateRunning.set(false)
+            }
+        }.start()
     }
 
     private fun forceUpdateYtDlp(context: Context) {
@@ -540,21 +621,44 @@ object OnDevice {
     }
 
     fun resolve(context: Context, url: String): ResolveResult {
+        val startedAt = System.currentTimeMillis()
+        // Cache BEFORE the engine gate: a repeat paste must be
+        // instant even on the first fetch of the day.
+        synchronized(cache) {
+            cache[cacheKey(url)]?.let {
+                if (System.currentTimeMillis() - it.at < 30 * 60 * 1000) return it.result
+            }
+        }
+        // Disk info cache (survives app kill): single-media only,
+        // playlists always re-resolve so entries stay current.
+        diskInfo(context, url)?.let { info ->
+            val parsed = runCatching {
+                val json = JSONObject(info)
+                if (json.has("entries")) null
+                else ResolveResult.Ok(
+                    parseMedia(normalizeUrl(url), Platform.fromUrl(normalizeUrl(url)), json))
+            }.getOrNull()
+            if (parsed != null) {
+                synchronized(cache) {
+                    cache[cacheKey(url)] = Cached(System.currentTimeMillis(), parsed)
+                }
+                Log.i("LinkoraEngine",
+                    "resolve disk-cache hit in ${System.currentTimeMillis() - startedAt} ms")
+                return parsed
+            }
+        }
         try {
             ensureEngineFresh(context.applicationContext)
         } catch (e: IOException) {
             return ResolveResult.Error(
                 ResolveResult.Kind.UNKNOWN, e.message ?: "Engine update failed.")
         }
-        synchronized(cache) {
-            cache[cacheKey(url)]?.let {
-                if (System.currentTimeMillis() - it.at < 30 * 60 * 1000) return it.result
-            }
-        }
         val result = resolveUncached(context, url)
         if (result !is ResolveResult.Error) {
             synchronized(cache) { cache[cacheKey(url)] = Cached(System.currentTimeMillis(), result) }
         }
+        Log.i("LinkoraEngine",
+            "resolve took ${System.currentTimeMillis() - startedAt} ms")
         return result
     }
 
@@ -572,9 +676,14 @@ object OnDevice {
             // Some fallback clients return formats yt-dlp's default
             // selector rejects; we only need the format list here.
             addOption("--ignore-no-formats-error")
-            addOption("--socket-timeout", "15")
-            addOption("--retries", "3")
-            addOption("--extractor-retries", "3")
+            // Resolve is latency-critical (target: options in
+            // 4-5 s). Per-attempt retries repeat the whole
+            // extraction and multiply that; the client fallback
+            // chain below already retries at a higher level, in
+            // parallel, so keep each attempt lean.
+            addOption("--socket-timeout", "10")
+            addOption("--retries", "2")
+            addOption("--extractor-retries", "1")
             addOption("--no-write-subs")
             addOption("--no-write-auto-subs")
             addOption("--no-write-comments")
@@ -611,42 +720,72 @@ object OnDevice {
             }
         var json: JSONObject? = null
         var lastError: IOException? = null
-        for ((client, generic) in clients) {
-            try {
-                val candidate = execJson(context, buildRequest(client, generic))
-                // A client can "succeed" yet return a degraded format
-                // list (SABR: storyboards/audio only, or a single
-                // height) - that is how the sheet ended up showing
-                // only "Best quality" for a 4K video. Keep the
-                // richest list: if this one has <3 video heights and
-                // another client remains, try it too. The chosen
-                // JSON is also the cached info JSON, so download
-                // formatIds always match it.
-                if (json == null ||
-                    videoHeights(candidate).size > videoHeights(json!!).size
-                ) json = candidate
-                // YouTube: keep hunting until the list looks rich.
-                // Other platforms legitimately have 1-2 heights
-                // (FB sd/hd, an IG reel, a Reddit DASH ladder) or a
-                // single direct-media URL - accept those at once so
-                // resolve stays fast.
-                val enough = when {
-                    playlistLike || json!!.has("entries") -> true
-                    platform == Platform.YOUTUBE ->
-                        videoHeights(json!!).size >= 3
-                    else -> videoHeights(json!!).isNotEmpty() ||
-                        json!!.optString("url").isNotEmpty() ||
-                        (json!!.optJSONArray("formats")?.length() ?: 0) > 0
-                }
-                if (enough) break
-            } catch (e: IOException) {
-                lastError = e
-                // Retry every failure that is not clearly permanent:
-                // platform extractors flake in too many wordings
-                // (login wall, rate-limit, empty page, expired
-                // signature, JSON parse) to whitelist them all, and
-                // a fresh extract / generic pass often just works.
-                if (isPermanentError(e.message)) break
+        // A client can "succeed" yet return a degraded format list
+        // (SABR: storyboards/audio only, or a single height) - that
+        // is how the sheet ended up showing only "Best quality" for
+        // a 4K video. Keep the richest list. The chosen JSON is also
+        // the cached info JSON, so download formatIds always match.
+        // YouTube: keep hunting until the list looks rich (>=3
+        // heights = all qualities). Other platforms legitimately
+        // have 1-2 heights (FB sd/hd, an IG reel, a Reddit DASH
+        // ladder) or a single direct-media URL - accept at once.
+        fun enough(candidate: JSONObject): Boolean = when {
+            playlistLike || candidate.has("entries") -> true
+            platform == Platform.YOUTUBE ->
+                videoHeights(candidate).size >= 3
+            else -> videoHeights(candidate).isNotEmpty() ||
+                candidate.optString("url").isNotEmpty() ||
+                (candidate.optJSONArray("formats")?.length() ?: 0) > 0
+        }
+        fun consider(candidate: JSONObject) {
+            if (json == null ||
+                videoHeights(candidate).size > videoHeights(json!!).size
+            ) json = candidate
+        }
+        // First attempt alone: the common case is one extraction
+        // with the full format list, done. Only if it fails or
+        // comes back degraded do the fallback clients run - and
+        // then IN PARALLEL, not serially: serial fallbacks were
+        // 3-4 full extractions back to back (the 10-15 s fetch),
+        // parallel ones cost roughly one extraction of wall time.
+        // Concurrent YoutubeDL.execute is already how parallel
+        // downloads run.
+        val (firstClient, firstGeneric) = clients.first()
+        var firstPermanent = false
+        try {
+            consider(execJson(context, buildRequest(firstClient, firstGeneric)))
+        } catch (e: IOException) {
+            lastError = e
+            // Retry every failure that is not clearly permanent:
+            // platform extractors flake in too many wordings
+            // (login wall, rate-limit, empty page, expired
+            // signature, JSON parse) to whitelist them all.
+            firstPermanent = isPermanentError(e.message)
+        }
+        if (!firstPermanent && (json == null || !enough(json!!)) &&
+            clients.size > 1
+        ) {
+            val rest = clients.drop(1)
+            val latch = CountDownLatch(rest.size)
+            val results = ConcurrentHashMap<Int, JSONObject>()
+            val errors = ConcurrentHashMap<Int, IOException>()
+            rest.forEachIndexed { index, (client, generic) ->
+                Thread {
+                    try {
+                        results[index] =
+                            execJson(context, buildRequest(client, generic))
+                    } catch (e: IOException) {
+                        errors[index] = e
+                    } finally {
+                        latch.countDown()
+                    }
+                }.start()
+            }
+            latch.await()
+            // Richest list wins, same rule as the serial chain.
+            results.values.forEach { consider(it) }
+            if (json == null) {
+                lastError = errors.values.firstOrNull() ?: lastError
             }
         }
         if (json == null) {
@@ -681,10 +820,7 @@ object OnDevice {
                 if (entry.optString("thumbnail").isEmpty()) {
                     thumbOf(json)?.let { entry.put("thumbnail", it) }
                 }
-                synchronized(infoCache) {
-                    infoCache[cacheKey(url)] =
-                        CachedInfo(System.currentTimeMillis(), entry.toString())
-                }
+                putInfo(context, url, entry.toString())
                 return ResolveResult.Ok(parseMedia(url, platform, entry))
             }
         }
@@ -715,9 +851,7 @@ object OnDevice {
                 )
             }
         }
-        synchronized(infoCache) {
-            infoCache[cacheKey(url)] = CachedInfo(System.currentTimeMillis(), json.toString())
-        }
+        putInfo(context, url, json.toString())
         return ResolveResult.Ok(parseMedia(url, platform, json))
     }
 
@@ -963,7 +1097,7 @@ object OnDevice {
         downloadGen[itemId] = gen
         fun stillCurrent() = downloadGen[itemId] == gen
 
-        val infoJson = freshInfo(url)
+        val infoJson = freshInfo(url) ?: diskInfo(context, url)
         val infoFile = infoJson?.let {
             runCatching {
                 File(context.cacheDir, "linkora-info-$itemId.json")
