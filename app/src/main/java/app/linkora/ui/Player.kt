@@ -48,7 +48,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Share
@@ -1162,7 +1161,7 @@ private fun PlayerContent(
                 }
             }
             Spacer(Modifier.height(10.dp))
-            // Loop + Mini chips: loop cycles off -> all -> one,
+            // Loop chip (full width): loop cycles off -> all -> one,
             // red when active with a "1" badge for loop-one.
             Row(
                 Modifier.fillMaxWidth(),
@@ -1210,35 +1209,6 @@ private fun PlayerContent(
                             else c.ink,
                         fontWeight = FontWeight.Bold, fontSize = 13.sp,
                     )
-                }
-                // Mini-player (PiP): shrink now, or it happens
-                // automatically when leaving the app while playing.
-                if (activity != null && VideoPip.isSupported(activity)) {
-                    Row(
-                        Modifier.weight(1.1f).clip(RoundedCornerShape(12.dp))
-                            .background(c.raised)
-                            .clickable {
-                                if (!VideoPip.enter(activity, force = true)) {
-                                    Toast.makeText(
-                                        context,
-                                        "Mini-player is off for Linkora in phone settings",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                }
-                            }
-                            .padding(vertical = 11.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            Icons.Filled.PictureInPictureAlt,
-                            "Mini player", tint = c.ink,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(7.dp))
-                        Text("Mini", color = c.ink,
-                            fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
-                    }
                 }
             }
             Spacer(Modifier.height(14.dp))
