@@ -14,11 +14,19 @@ import app.linkora.net.ResolveResult
 import app.linkora.net.SearchItem
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLException
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -28,7 +36,6 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -45,13 +52,54 @@ object OnDevice {
     @Volatile private var ready = false
     @Volatile private var ffmpegReady = false
     @Volatile private var initError: String? = null
+    @Volatile private var cachedAppContext: Context? = null
     private val lock = Any()
     private val ffmpegLock = Any()
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ffmpegProcesses = ConcurrentHashMap<Long, Process>()
 
+    /** Nightly channel constant from `youtubedl-android` (`0.18.1`). */
+    internal val NIGHTLY_CHANNEL: YoutubeDL.UpdateChannel = YoutubeDL.UpdateChannel.NIGHTLY
+
+    /** 15-minute cooldown between automatic engine update attempts. */
+    internal const val UPDATE_COOLDOWN_MS = 15L * 60L * 1000L
+
+    /** Coroutine-safe lock guarding all yt-dlp update operations. */
+    private val updateMutex = Mutex()
+    @Volatile private var lastUpdateAttemptAtMs = 0L
+
+    private val _engineStatus = MutableStateFlow<String?>(null)
+    /** Emits live status such as `"Updating engine..."` during auto-recovery or manual update. */
+    val engineStatus: StateFlow<String?> = _engineStatus.asStateFlow()
+
+    private fun rememberContext(context: Context): Context {
+        val appCtx = context.applicationContext
+        cachedAppContext = appCtx
+        return appCtx
+    }
+
     private fun ytdlpCacheDir(context: Context): String =
         File(context.cacheDir, "yt-dlp").apply { mkdirs() }.absolutePath
+
+    /**
+     * Ensures `--force-ipv4`, `--socket-timeout 10`, and `--cache-dir` are attached
+     * to [request] whenever missing.
+     */
+    internal fun ensureNetworkOptions(
+        request: YoutubeDLRequest,
+        cacheDirPath: String,
+    ): YoutubeDLRequest {
+        if (!request.hasOption("--force-ipv4")) {
+            request.addOption("--force-ipv4")
+        }
+        if (!request.hasOption("--socket-timeout")) {
+            request.addOption("--socket-timeout", "10")
+        }
+        if (!request.hasOption("--cache-dir")) {
+            request.addOption("--cache-dir", cacheDirPath)
+        }
+        return request
+    }
 
     // Resolve cache: repeat paste of the same link is instant.
     // 30 min TTL; download reuses the raw info JSON below.
@@ -286,12 +334,13 @@ object OnDevice {
      * main thread.
      */
     fun ensureInit(context: Context): Boolean {
+        val appCtx = rememberContext(context)
         if (ready) return true
         synchronized(lock) {
             if (ready) return true
-            healExtractedPackages(context.applicationContext)
+            healExtractedPackages(appCtx)
             return try {
-                YoutubeDL.getInstance().init(context.applicationContext)
+                YoutubeDL.getInstance().init(appCtx)
                 ready = true
                 initError = null
                 true
@@ -459,23 +508,7 @@ object OnDevice {
             (parts[1] < 12 || (parts[1] == 12 && parts[2] < 6)))
     }
 
-    // ---- Engine (yt-dlp) self-update, done by US not the library ----
-    // youtubedl-android 0.18.1 updateYoutubeDL() is unreliable here:
-    //  * checkForUpdate() hits unauthenticated api.github.com
-    //    (60 req/hour per IP; mobile carriers share IPs via NAT, so
-    //    it 403s with rate-limit and the exception was swallowed),
-    //  * download() uses 5 s connect / 10 s read timeouts for a
-    //    ~3 MB zipapp - too tight on slow mobile data,
-    //  * it deletes the yt-dlp dir before copying, so a concurrent
-    //    execute() during update corrupts the engine (Seal blocks
-    //    downloads while updating for exactly this reason).
-    // So we download the nightly zipapp directly from the release
-    // asset URL (no GitHub API, no rate limit), with long timeouts,
-    // validate it, swap atomically under a lock that also gates
-    // resolve/download, verify --version, and roll back on failure.
-    // Verified 2026-12-31: asset is yt-dlp 2026.12.22 nightly,
-    // 3,081,290 bytes, yt_dlp_ejs solver scripts bundled inside.
-    private val updateLock = Any()
+    // ---- Engine (yt-dlp) Nightly update guarded by Kotlin Mutex + 15-min cooldown ----
     @Volatile var engineVersion: String? = null
         private set
     @Volatile var engineUpdateError: String? = null
@@ -487,158 +520,209 @@ object OnDevice {
     )
 
     /** Visible engine version for Settings; reads prefs, no exec. */
-    fun storedEngineVersion(context: Context): String? =
-        engineVersion ?: context.getSharedPreferences("linkora_engine", Context.MODE_PRIVATE)
+    fun storedEngineVersion(context: Context): String? {
+        val appCtx = rememberContext(context)
+        return engineVersion ?: appCtx.getSharedPreferences("linkora_engine", Context.MODE_PRIVATE)
             .getString("ytdlp_version", null)
+    }
 
-    private fun updateYtDlp(context: Context): Boolean {
-        if (!ensureInit(context)) return false
-        synchronized(updateLock) {
-            // Stored version, not a --version exec: each Python
-            // startup costs ~1 s on a low-end phone and the stored
-            // value is what the freshness gate already judged by.
-            val before = storedEngineVersion(context)
-            engineVersion = before
-            Log.i("LinkoraEngine", "yt-dlp before update: $before")
-            return try {
-                // Temp file NEXT TO the target so the swap below is
-                // an atomic rename: a resolve/download already
-                // running keeps the old inode, new ones get the new
-                // engine, nobody reads a half-copied file.
-                val targetDir = ytdlpFile(context).parentFile
-                targetDir?.mkdirs()
-                val tmp = File(targetDir, "yt-dlp-nightly.tmp")
-                val conn = URL(
-                    "https://github.com/yt-dlp/yt-dlp-nightly-builds/" +
-                        "releases/latest/download/yt-dlp"
-                ).openConnection() as HttpURLConnection
-                conn.connectTimeout = 30_000
-                conn.readTimeout = 120_000
-                conn.instanceFollowRedirects = true
-                conn.setRequestProperty("User-Agent", "Linkora")
-                if (conn.responseCode != 200) {
-                    throw IOException("HTTP ${conn.responseCode} fetching engine")
+    internal fun isCooldownElapsed(
+        nowMs: Long,
+        lastAttemptMs: Long,
+        cooldownMs: Long = UPDATE_COOLDOWN_MS,
+    ): Boolean = lastAttemptMs <= 0L || (nowMs - lastAttemptMs) >= cooldownMs
+
+    private fun lastUpdateAttempt(appContext: Context): Long {
+        val persisted = appContext.getSharedPreferences("linkora_engine", Context.MODE_PRIVATE)
+            .getLong("ytdlp_last_attempt_at", 0L)
+        return maxOf(lastUpdateAttemptAtMs, persisted)
+    }
+
+    private fun recordUpdateAttempt(appContext: Context, nowMs: Long) {
+        lastUpdateAttemptAtMs = nowMs
+        appContext.getSharedPreferences("linkora_engine", Context.MODE_PRIVATE)
+            .edit()
+            .putLong("ytdlp_last_attempt_at", nowMs)
+            .apply()
+    }
+
+    /**
+     * Updates yt-dlp to the [NIGHTLY_CHANNEL] (`YoutubeDL.UpdateChannel.NIGHTLY`).
+     * Pre-backs up the current binary before calling `updateYoutubeDL` so an interrupted
+     * update can never leave local files missing, and falls back to the direct nightly
+     * release asset if GitHub's REST API rate-limits shared mobile carrier IPs.
+     * Caller MUST hold [updateMutex].
+     */
+    private fun performNightlyUpdateLocked(appContext: Context): Boolean {
+        if (!ensureInit(appContext)) return false
+        val before = storedEngineVersion(appContext)
+        engineVersion = before
+        val target = ytdlpFile(appContext)
+        target.parentFile?.mkdirs()
+        val backup = File(target.parentFile, "yt-dlp.bak")
+        if (target.isFile && target.length() > 0L) {
+            runCatching { target.copyTo(backup, overwrite = true) }
+        }
+
+        return try {
+            val updatedViaLibrary = try {
+                YoutubeDL.getInstance().updateYoutubeDL(appContext, NIGHTLY_CHANNEL)
+                target.isFile && target.length() > 1_000_000L
+            } catch (apiErr: Exception) {
+                Log.w("LinkoraEngine", "updateYoutubeDL(NIGHTLY) failed; trying direct nightly asset", apiErr)
+                if ((!target.isFile || target.length() == 0L) && backup.isFile) {
+                    runCatching { backup.copyTo(target, overwrite = true) }
                 }
-                conn.inputStream.use { input ->
-                    tmp.outputStream().use { input.copyTo(it, 64 * 1024) }
-                }
-                // Zipapp = shebang line + zip; sanity-check before swap.
-                val head = ByteArray(64)
-                val headLen = tmp.inputStream().use { it.read(head) }
-                val valid = tmp.length() > 1_000_000 && headLen > 0 &&
-                    String(head, 0, headLen).contains("python")
-                if (!valid) throw IOException("Downloaded engine file is invalid")
-                val target = ytdlpFile(context)
-                target.parentFile?.mkdirs()
-                val backup = File(target.parentFile, "yt-dlp.bak")
-                // Rename, not copy: moving ~3 MB is instant even on
-                // slow storage, and the old inode stays available
-                // for rollback / already-running processes.
-                if (target.exists()) {
-                    backup.delete()
-                    if (!target.renameTo(backup)) {
-                        target.copyTo(backup, overwrite = true)
-                    }
-                }
-                tmp.setExecutable(true, false)
-                if (!tmp.renameTo(target)) {
-                    // Same-directory rename should not fail; fall
-                    // back to copy so the update still lands.
-                    tmp.copyTo(target, overwrite = true)
-                    tmp.delete()
-                }
-                val after = ytDlpVersion(context)
-                if (after == null || ytDlpTooOld(after)) {
-                    if (backup.exists()) {
-                        target.delete()
-                        if (!backup.renameTo(target)) {
-                            backup.copyTo(target, overwrite = true)
-                        }
-                    }
-                    throw IOException("New engine failed verification ($after)")
-                }
-                backup.delete()
-                engineVersion = after
-                engineUpdateError = null
-                Log.i("LinkoraEngine", "yt-dlp updated: $before -> $after")
-                context.getSharedPreferences("linkora_engine", Context.MODE_PRIVATE).edit()
-                    .putLong("ytdlp_updated_at", System.currentTimeMillis())
-                    .putLong("ytdlp_force_updated_at", System.currentTimeMillis())
-                    .putString("ytdlp_version", after)
-                    .putInt("ytdlp_for_app_version", BuildConfig.VERSION_CODE)
-                    .apply()
-                true
-            } catch (e: Exception) {
-                engineUpdateError = e.message ?: "engine update failed"
-                Log.w("LinkoraEngine", "yt-dlp update failed", e)
                 false
+            }
+
+            if (!updatedViaLibrary) {
+                downloadNightlyAssetAtomic(target, backup)
+            }
+
+            val after = YoutubeDL.getInstance().version(appContext)
+                ?.takeIf { it.isNotBlank() }
+                ?: ytDlpVersion(appContext)
+            if (after == null || (!target.isFile || target.length() <= 0L)) {
+                if (backup.isFile) {
+                    target.delete()
+                    if (!backup.renameTo(target)) backup.copyTo(target, overwrite = true)
+                }
+                throw IOException("Engine verification failed after nightly update ($after)")
+            }
+            backup.delete()
+            engineVersion = after
+            engineUpdateError = null
+            val now = System.currentTimeMillis()
+            appContext.getSharedPreferences("linkora_engine", Context.MODE_PRIVATE).edit()
+                .putLong("ytdlp_updated_at", now)
+                .putLong("ytdlp_last_attempt_at", now)
+                .putString("ytdlp_version", after)
+                .putInt("ytdlp_for_app_version", BuildConfig.VERSION_CODE)
+                .apply()
+            Log.i("LinkoraEngine", "yt-dlp nightly update complete: $before -> $after")
+            true
+        } catch (e: Exception) {
+            if ((!target.isFile || target.length() == 0L) && backup.isFile) {
+                runCatching { backup.copyTo(target, overwrite = true) }
+            }
+            backup.delete()
+            engineUpdateError = e.message ?: "engine update failed"
+            Log.w("LinkoraEngine", "yt-dlp nightly update failed", e)
+            false
+        }
+    }
+
+    private fun downloadNightlyAssetAtomic(target: File, backup: File) {
+        val tmp = File(target.parentFile, "yt-dlp-nightly.tmp")
+        val conn = URL(
+            "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp"
+        ).openConnection() as HttpURLConnection
+        conn.connectTimeout = 30_000
+        conn.readTimeout = 120_000
+        conn.instanceFollowRedirects = true
+        conn.setRequestProperty("User-Agent", "Linkora")
+        if (conn.responseCode != 200) {
+            throw IOException("HTTP ${conn.responseCode} fetching nightly engine")
+        }
+        conn.inputStream.use { input ->
+            tmp.outputStream().use { input.copyTo(it, 64 * 1024) }
+        }
+        val head = ByteArray(64)
+        val headLen = tmp.inputStream().use { it.read(head) }
+        val valid = tmp.length() > 1_000_000L && headLen > 0 &&
+            String(head, 0, headLen).contains("python")
+        if (!valid) {
+            tmp.delete()
+            throw IOException("Downloaded nightly engine file is invalid")
+        }
+        if (target.exists()) {
+            backup.delete()
+            if (!target.renameTo(backup)) target.copyTo(backup, overwrite = true)
+        }
+        tmp.setExecutable(true, false)
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
+    }
+
+    /**
+     * Single Mutex-guarded entry point for all yt-dlp updates.
+     * Prevents concurrent updates from overlapping or corrupting local files,
+     * enforces the 15-minute cooldown unless [ignoreCooldown] is true, and
+     * emits `"Updating engine..."` while running.
+     */
+    private suspend fun runEngineUpdateLocked(
+        context: Context,
+        ignoreCooldown: Boolean,
+        requireStale: Boolean = false,
+        onStatus: ((String) -> Unit)? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val appContext = rememberContext(context)
+        updateMutex.withLock {
+            val now = System.currentTimeMillis()
+            if (!ignoreCooldown && !isCooldownElapsed(now, lastUpdateAttempt(appContext))) {
+                return@withLock false
+            }
+            if (requireStale && !isEngineStale(appContext, now)) {
+                return@withLock false
+            }
+            recordUpdateAttempt(appContext, now)
+            _engineStatus.value = "Updating engine..."
+            onStatus?.invoke("Updating engine...")
+            try {
+                performNightlyUpdateLocked(appContext)
+            } finally {
+                _engineStatus.value = null
             }
         }
     }
 
-    private val bgUpdateRunning = AtomicBoolean(false)
-    @Volatile private var lastBgUpdateAttemptAt = 0L
-
-    /**
-     * Gate for resolve/download/search. Only a genuinely too-old
-     * engine (bundled 2025.11.12, pre-SABR) blocks: update first,
-     * and if that fails throw a visible error instead of silently
-     * failing every download with a stale extractor.
-     *
-     * A merely stale (>24 h) engine or a fresh app update must NOT
-     * block the user's fetch: that used to put a full ~3 MB engine
-     * download + verification in front of the first paste of the
-     * day / after every app update - a big chunk of the reported
-     * 10-15 s fetching time. Those updates now run in the
-     * background (atomic-rename swap, see updateYtDlp) while the
-     * current, still-usable engine serves the fetch; the daily
-     * latest-engine requirement is unchanged, it just no longer
-     * sits on the critical path.
-     */
-    /**
-     * Non-blocking background refresh check for yt-dlp.
-     * Never blocks link fetching or UI flows: both `YoutubeDL.init(...)` and
-     * any nightly zipapp update execute asynchronously on [Dispatchers.IO].
-     */
-    fun scheduleBackgroundUpdateIfNeeded(context: Context) {
-        val appContext = context.applicationContext
+    private fun isEngineStale(appContext: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
         val prefs = appContext.getSharedPreferences("linkora_engine", Context.MODE_PRIVATE)
         val stored = storedEngineVersion(appContext)
         val tooOld = ytDlpTooOld(stored)
-        val appUpdated =
-            prefs.getInt("ytdlp_for_app_version", 0) != BuildConfig.VERSION_CODE
-        val stale = System.currentTimeMillis() -
-            prefs.getLong("ytdlp_updated_at", 0L) > 24L * 3600 * 1000
-        if (!tooOld && !appUpdated && !stale) return
+        val appUpdated = prefs.getInt("ytdlp_for_app_version", 0) != BuildConfig.VERSION_CODE
+        val stale = nowMs - prefs.getLong("ytdlp_updated_at", 0L) > 24L * 3600L * 1000L
+        return tooOld || appUpdated || stale
+    }
 
-        val now = System.currentTimeMillis()
-        if (now - lastBgUpdateAttemptAt < 10L * 60 * 1000) return
-        if (!bgUpdateRunning.compareAndSet(false, true)) return
-        lastBgUpdateAttemptAt = now
+    /**
+     * Settings hook: forces a Nightly engine update on [Dispatchers.IO] using
+     * the shared [updateMutex] so it never collides with background or retry updates.
+     */
+    suspend fun forceUpdateEngine(context: Context? = cachedAppContext): Boolean {
+        val ctx = context ?: throw IOException("Application context not initialized yet.")
+        return runEngineUpdateLocked(
+            context = ctx,
+            ignoreCooldown = true,
+            requireStale = false,
+        )
+    }
+
+    /**
+     * Non-blocking Nightly yt-dlp update check. Runs asynchronously on [Dispatchers.IO]
+     * under [updateMutex] with a 15-minute cooldown and never blocks callers.
+     */
+    fun updateIfStale(context: Context) {
+        val appContext = rememberContext(context)
+        if (!isEngineStale(appContext)) return
+        if (!isCooldownElapsed(System.currentTimeMillis(), lastUpdateAttempt(appContext))) return
         bgScope.launch {
-            try {
-                if (ensureInit(appContext)) {
-                    val current = storedEngineVersion(appContext)
-                        ?: ytDlpVersion(appContext).also { engineVersion = it }
-                    if (ytDlpTooOld(current) || appUpdated || stale) {
-                        updateYtDlp(appContext)
-                    }
-                }
-            } catch (e: Throwable) {
-                Log.w("LinkoraEngine", "background yt-dlp refresh failed", e)
-            } finally {
-                bgUpdateRunning.set(false)
+            runCatching {
+                runEngineUpdateLocked(
+                    context = appContext,
+                    ignoreCooldown = false,
+                    requireStale = true,
+                )
+            }.onFailure { e ->
+                Log.w("LinkoraEngine", "async nightly updateIfStale failed", e)
             }
         }
     }
 
-    private fun forceUpdateYtDlp(context: Context) {
-        val prefs = context.getSharedPreferences("linkora_engine", Context.MODE_PRIVATE)
-        val last = prefs.getLong("ytdlp_force_updated_at", 0L)
-        val tooOld = ytDlpTooOld(prefs.getString("ytdlp_version", null))
-        if (!tooOld && System.currentTimeMillis() - last < 6L * 3600 * 1000) return
-        updateYtDlp(context)
-    }
+    fun scheduleBackgroundUpdateIfNeeded(context: Context) = updateIfStale(context)
 
     /**
      * Failures no retry can fix (checked on the cleaned message).
@@ -675,11 +759,72 @@ object OnDevice {
     }
 
     /**
-     * Silent background yt-dlp update triggered from [app.linkora.LinkoraApp]
-     * on `Dispatchers.IO`. Never blocks link fetching.
+     * Classifies whether a yt-dlp failure is an HTTP 403 or extractor failure
+     * that a Nightly engine update + single auto-retry can fix.
      */
-    fun updateIfStale(context: Context) {
-        scheduleBackgroundUpdateIfNeeded(context)
+    internal fun isRetryableFetchError(error: Throwable): Boolean {
+        val rawText = buildString {
+            if (error is EngineFailure) append(error.raw).append('\n')
+            append(error.message.orEmpty()).append('\n')
+            append(error.cause?.message.orEmpty())
+        }
+        val lower = rawText.lowercase()
+        if ("download cancelled" in lower || "canceled" in lower) return false
+        if (isLinkError(lower) || isPermanentError(lower)) return false
+
+        val matches403OrExtractor = listOf(
+            "403",
+            "forbidden",
+            "extractor",
+            "unable to extract",
+            "extraction",
+            "player response",
+            "nsig",
+            "signature",
+            "cipher",
+            "sabr",
+            "page needs to be reloaded",
+            "po token",
+            "requested format is not available",
+            "precondition check failed",
+            "unsupported url",
+        ).any { it in lower }
+
+        return matches403OrExtractor || error is YoutubeDLException
+    }
+
+    /**
+     * Wraps primary `YoutubeDL.execute` fetch/download calls: on an HTTP 403 or
+     * extractor exception, if the 15-minute cooldown allows, runs the [updateMutex]-guarded
+     * Nightly update once, emits `"Updating engine..."`, and retries [block] once.
+     */
+    private fun <T> executeWithEngineRetry(
+        context: Context,
+        onStatus: ((String) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false },
+        onBeforeRetry: () -> Unit = {},
+        block: () -> T,
+    ): T {
+        val appCtx = rememberContext(context)
+        try {
+            return block()
+        } catch (firstErr: Throwable) {
+            if (isCancelled() || !isRetryableFetchError(firstErr)) throw firstErr
+            if (!isCooldownElapsed(System.currentTimeMillis(), lastUpdateAttempt(appCtx))) {
+                throw firstErr
+            }
+            val updated = runBlocking(Dispatchers.IO) {
+                runEngineUpdateLocked(
+                    context = appCtx,
+                    ignoreCooldown = false,
+                    requireStale = false,
+                    onStatus = onStatus,
+                )
+            }
+            if (!updated || isCancelled()) throw firstErr
+            onBeforeRetry()
+            return block()
+        }
     }
 
     /** Carries yt-dlp's raw stderr so retry logic can classify it. */
@@ -689,26 +834,34 @@ object OnDevice {
         context: Context,
         request: YoutubeDLRequest,
         processId: String? = null,
+        onStatus: ((String) -> Unit)? = null,
     ): JSONObject {
-        if (!ensureInit(context)) {
+        val appCtx = rememberContext(context)
+        if (!ensureInit(appCtx)) {
             throw IOException("Download engine could not start on this phone. ${initError ?: ""}")
         }
-        val response = try {
-            if (processId != null) {
-                YoutubeDL.getInstance().execute(request, processId) { _, _, _ -> }
-            } else {
-                YoutubeDL.getInstance().execute(request)
+        ensureNetworkOptions(request, ytdlpCacheDir(appCtx))
+        val response = executeWithEngineRetry(
+            context = appCtx,
+            onStatus = onStatus,
+        ) {
+            try {
+                if (processId != null) {
+                    YoutubeDL.getInstance().execute(request, processId) { _, _, _ -> }
+                } else {
+                    YoutubeDL.getInstance().execute(request)
+                }
+            } catch (e: Exception) {
+                if (isLinkError(e.message)) {
+                    resetEngineForNextLaunch(appCtx)
+                    throw EngineFailure(
+                        e.message.orEmpty(),
+                        "The download engine files were damaged and have been " +
+                            "reset. Close Linkora completely and open it again."
+                    )
+                }
+                throw EngineFailure(e.message.orEmpty(), cleanError(e.message))
             }
-        } catch (e: Exception) {
-            if (isLinkError(e.message)) {
-                resetEngineForNextLaunch(context.applicationContext)
-                throw EngineFailure(
-                    e.message.orEmpty(),
-                    "The download engine files were damaged and have been " +
-                        "reset. Close Linkora completely and open it again."
-                )
-            }
-            throw EngineFailure(e.message.orEmpty(), cleanError(e.message))
         }
         val out = response.out?.trim().orEmpty()
         val start = out.indexOf('{')
@@ -1423,6 +1576,7 @@ object OnDevice {
             } else {
                 YoutubeDLRequest(normalizeUrl(url))
             }
+            ensureNetworkOptions(request, ytdlpCacheDir(context))
             return request.apply {
                 if (useInfo && infoFile != null) {
                     addOption("--load-info-json", infoFile.absolutePath)
@@ -1494,7 +1648,6 @@ object OnDevice {
             }
         }
 
-        var updatedYtDlp = false
         var lastError: IOException? = null
         try {
             for ((index, attempt) in attempts.withIndex()) {
@@ -1503,12 +1656,24 @@ object OnDevice {
                 }
                 val (client, useInfo, generic) = attempt
                 try {
-                    YoutubeDL.getInstance()
-                        .execute(
-                            buildRequest(client, useInfo, generic, fallback = index > 0),
-                            processId(itemId)) { progress, _, _ ->
-                            onProgress(progress.coerceIn(0f, 100f))
-                        }
+                    var useCachedForCall = useInfo
+                    executeWithEngineRetry(
+                        context = context,
+                        isCancelled = { !stillCurrent() },
+                        onBeforeRetry = {
+                            useCachedForCall = false
+                            synchronized(infoCache) { infoCache.remove(cacheKey(url)) }
+                            synchronized(cache) { cache.remove(cacheKey(url)) }
+                        },
+                    ) {
+                        YoutubeDL.getInstance()
+                            .execute(
+                                buildRequest(client, useCachedForCall, generic, fallback = index > 0),
+                                processId(itemId),
+                            ) { progress, _, _ ->
+                                onProgress(progress.coerceIn(0f, 100f))
+                            }
+                    }
                     val produced = dir.listFiles()
                         ?.filter { it.isFile && it.name.startsWith("$baseName.") &&
                             !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") &&
@@ -1541,25 +1706,14 @@ object OnDevice {
                         )
                     }
                     lastError = IOException(cleanError(e.message))
-                    // Retry everything except clearly permanent
-                    // failures: fresh extraction / alternate client /
-                    // generic extractor is exactly what fixes 403s,
-                    // expired signed URLs and extractor flakes on
-                    // all five platforms.
                     if (isPermanentError(lastError!!.message) ||
                         index == attempts.lastIndex || !stillCurrent()
                     ) {
                         throw lastError!!
                     }
-                    // The cached stream URLs are poisoned (403): evict
-                    // them so nothing replays them, update yt-dlp once,
-                    // then re-extract fresh on the next attempt.
+                    // Evict poisoned cached stream URLs so the next client attempt re-extracts fresh.
                     synchronized(infoCache) { infoCache.remove(cacheKey(url)) }
                     synchronized(cache) { cache.remove(cacheKey(url)) }
-                    if (!updatedYtDlp) {
-                        updatedYtDlp = true
-                        forceUpdateYtDlp(context.applicationContext)
-                    }
                 }
             }
             throw lastError ?: IOException("Download failed. Try again.")

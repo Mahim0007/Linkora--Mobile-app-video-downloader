@@ -5,6 +5,9 @@ import app.linkora.data.pickPreferredFormat
 import app.linkora.engine.NewPipeDownloader
 import app.linkora.engine.OnDevice
 import app.linkora.engine.YouTubeFastExtractor
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLException
+import com.yausername.youtubedl_android.YoutubeDLRequest
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -168,5 +171,59 @@ class YouTubeFastExtractorTest {
         } catch (e: ReCaptchaException) {
             assertEquals("https://www.youtube.com/captcha", e.url)
         }
+    }
+
+    @Test
+    fun nightlyChannelAnd15MinuteCooldown() {
+        assertEquals(YoutubeDL.UpdateChannel.NIGHTLY, OnDevice.NIGHTLY_CHANNEL)
+        assertEquals(15L * 60L * 1000L, OnDevice.UPDATE_COOLDOWN_MS)
+
+        val t0 = 1_000_000_000L
+        assertTrue(OnDevice.isCooldownElapsed(t0, 0L))
+        assertFalse(OnDevice.isCooldownElapsed(t0 + 14 * 60 * 1000L, t0))
+        assertTrue(OnDevice.isCooldownElapsed(t0 + 15 * 60 * 1000L, t0))
+    }
+
+    @Test
+    fun retryableFetchErrorClassifier() {
+        assertTrue(
+            OnDevice.isRetryableFetchError(
+                OnDevice.EngineFailure("ERROR: HTTP Error 403: Forbidden", "The platform refused the request (403).")
+            )
+        )
+        assertTrue(
+            OnDevice.isRetryableFetchError(
+                OnDevice.EngineFailure("ERROR: [youtube] Unable to extract player response", "Extraction failed.")
+            )
+        )
+        assertTrue(OnDevice.isRetryableFetchError(YoutubeDLException("Extractor failed")))
+
+        // Permanent or cancelled errors must NOT trigger an engine update retry
+        assertFalse(
+            OnDevice.isRetryableFetchError(
+                OnDevice.EngineFailure("ERROR: Private video", "This video is private.")
+            )
+        )
+        assertFalse(OnDevice.isRetryableFetchError(java.io.IOException("Download cancelled.")))
+    }
+
+    @Test
+    fun ensureNetworkOptionsAttachesMissingFlagsWithoutOverwriting() {
+        val req = YoutubeDLRequest("https://www.instagram.com/reel/abc/")
+        OnDevice.ensureNetworkOptions(req, "/tmp/linkora-cache")
+
+        assertTrue(req.hasOption("--force-ipv4"))
+        assertEquals("10", req.getOption("--socket-timeout"))
+        assertEquals("/tmp/linkora-cache", req.getOption("--cache-dir"))
+
+        // Existing custom socket-timeout / cache-dir must be preserved when already present
+        val custom = YoutubeDLRequest("https://x.com/u/status/1").apply {
+            addOption("--socket-timeout", "15")
+            addOption("--cache-dir", "/custom/cache")
+        }
+        OnDevice.ensureNetworkOptions(custom, "/tmp/linkora-cache")
+        assertTrue(custom.hasOption("--force-ipv4"))
+        assertEquals("15", custom.getOption("--socket-timeout"))
+        assertEquals("/custom/cache", custom.getOption("--cache-dir"))
     }
 }

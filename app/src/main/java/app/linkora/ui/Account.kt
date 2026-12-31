@@ -63,6 +63,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -1052,16 +1053,40 @@ fun SettingsScreen(
                 shape = RoundedCornerShape(16.dp),
             )
             Spacer(Modifier.height(10.dp))
+            val engineScope = rememberCoroutineScope()
+            val engineStatus by app.linkora.engine.OnDevice.engineStatus.collectAsState()
+            var displayedEngineVersion by remember {
+                mutableStateOf(app.linkora.engine.OnDevice.storedEngineVersion(context))
+            }
             Text(
                 "Linkora v${BuildConfig.VERSION_NAME} · Studio Edition · " +
                     "History and files stay on this phone.\n" +
                     "Download engine (yt-dlp): " +
-                    (app.linkora.engine.OnDevice.storedEngineVersion(context)
+                    (engineStatus ?: displayedEngineVersion
+                        ?: app.linkora.engine.OnDevice.storedEngineVersion(context)
                         ?: "checking…") +
                     (app.linkora.engine.OnDevice.engineUpdateError
                         ?.let { "\nEngine update failed: $it" } ?: ""),
                 color = c.mutedInk, fontSize = 12.5.sp,
             )
+            Spacer(Modifier.height(8.dp))
+            TextButton(
+                enabled = engineStatus == null,
+                onClick = {
+                    engineScope.launch {
+                        app.linkora.engine.OnDevice.forceUpdateEngine(context)
+                        displayedEngineVersion =
+                            app.linkora.engine.OnDevice.storedEngineVersion(context)
+                    }
+                },
+            ) {
+                Text(
+                    engineStatus ?: "Update engine (Nightly)",
+                    color = c.accent,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                )
+            }
             Spacer(Modifier.height(28.dp))
         }
     }

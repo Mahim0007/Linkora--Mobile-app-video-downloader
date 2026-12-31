@@ -76,6 +76,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1485,16 +1486,17 @@ private fun LoadingCard(
     onStop: () -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
+    val engineStatus by app.linkora.engine.OnDevice.engineStatus.collectAsState()
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(c.surface)
             .border(1.dp, c.border, RoundedCornerShape(24.dp)).padding(18.dp),
     ) {
-        // E03: "Fetching info..." + link + Stop, then the resolving copy.
+        // E03: "Fetching info..." (or live "Updating engine...") + link + Stop.
         Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(color = c.accent, modifier = Modifier.size(20.dp),
                 strokeWidth = 2.5.dp)
             Spacer(Modifier.width(12.dp))
-            Text("Fetching info...", color = c.accent, fontWeight = FontWeight.Bold)
+            Text(engineStatus ?: "Fetching info...", color = c.accent, fontWeight = FontWeight.Bold)
             Spacer(Modifier.weight(1f))
             Box(
                 Modifier.clip(RoundedCornerShape(12.dp)).background(c.raised)
