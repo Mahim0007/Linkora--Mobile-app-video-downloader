@@ -91,6 +91,70 @@ fun youtubeThumbnailUrl(url: String): String? {
     return "https://i.ytimg.com/vi/$id/hqdefault.jpg"
 }
 
+/**
+ * Height in px from a Settings default ("2160p MP4"/"4K MP4").
+ * Only the leading number counts — filtering every digit would turn
+ * "1080p MP4" into 10804 and the default would never match.
+ */
+private fun defaultHeightOf(defaultQuality: String): Int = when {
+    defaultQuality.startsWith("4K") -> 2160
+    defaultQuality.startsWith("2K") -> 1440
+    else -> defaultQuality.takeWhile { it.isDigit() }.toIntOrNull() ?: 1080
+}
+
+/** Height in px parsed from a format detail ("1080p · 60fps"), 0 if none. */
+private fun heightOf(format: FormatOption): Int =
+    format.detail.split("·").firstOrNull()?.trim()
+        ?.takeIf { it.endsWith("p") && it.dropLast(1).all(Char::isDigit) }
+        ?.dropLast(1)?.toIntOrNull() ?: 0
+
+/** fps parsed from a format detail ("1080p · 60fps"), 0 if none. */
+private fun fpsOf(format: FormatOption): Int =
+    format.detail.split("·").map { it.trim() }
+        .firstOrNull { it.endsWith("fps") }
+        ?.filter { it.isDigit() }?.toIntOrNull() ?: 0
+
+/**
+ * The format quick save / the format sheet preselects: the user's
+ * Settings default when the video offers it, otherwise the closest
+ * quality at or below it (never a silent jump above, unless nothing
+ * below exists), falling back to the engine's recommended format.
+ * Pure logic, unit-tested in ModelsTest.
+ */
+fun pickPreferredFormat(
+    formats: List<FormatOption>,
+    kind: MediaKind,
+    defaultQuality: String,
+    defaultAudio: String,
+): FormatOption? {
+    val pool = formats.filter { it.kind == kind }
+    if (pool.isEmpty()) return null
+    if (kind == MediaKind.AUDIO) {
+        val wantedId = when {
+            defaultAudio.startsWith("M4A") -> "m4a"
+            // "MP3 320k" -> mp3-320; filtering every digit would give
+            // mp3-3320, which never matches an engine formatId.
+            else -> "mp3-" + (Regex("""(\d+)\s*k""").find(defaultAudio)
+                ?.groupValues?.getOrNull(1) ?: "320")
+        }
+        return pool.firstOrNull { it.formatId == wantedId }
+            ?: pool.firstOrNull { it.recommended } ?: pool.first()
+    }
+    val wanted = defaultHeightOf(defaultQuality)
+    val withHeight = pool.filter { heightOf(it) > 0 }
+    if (withHeight.isEmpty()) {
+        return pool.firstOrNull { it.recommended } ?: pool.first()
+    }
+    // Exact height first (60fps variant wins at that height), then
+    // the highest height at or below the default, then the lowest
+    // above it.
+    return withHeight.filter { heightOf(it) == wanted }
+        .maxByOrNull { fpsOf(it) }
+        ?: withHeight.filter { heightOf(it) < wanted }
+            .maxWithOrNull(compareBy({ heightOf(it) }, { it.sizeBytes }))
+        ?: withHeight.minByOrNull { heightOf(it) }
+}
+
 fun formatBytes(bytes: Long): String {
     if (bytes <= 0) return "—"
     val mb = bytes / 1_000_000.0
