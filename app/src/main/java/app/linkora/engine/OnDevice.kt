@@ -581,7 +581,7 @@ object OnDevice {
                 items += PlaylistItem(
                     title = e.optString("title", "Untitled"),
                     url = itemUrl,
-                    durationSec = e.optDouble("duration", 0.0).toLong(),
+                    durationSec = duration,
                     thumbnailUrl = thumbOf(e) ?: youtubeThumbnailUrl(itemUrl),
                     uploader = e.optString("uploader").ifEmpty { e.optString("channel") },
                 )
@@ -727,14 +727,17 @@ object OnDevice {
         for (i in 0 until entries.length()) {
             val e = entries.optJSONObject(i) ?: continue
             val id = e.optString("id")
-            val itemUrl = e.optString("url").ifEmpty {
-                if (id.isNotEmpty()) "https://www.youtube.com/watch?v=$id" else ""
-            }
-            if (itemUrl.isEmpty()) continue
+            // ytsearch also returns channels/playlists (no duration,
+            // channel/playlist URLs) - tapping those cannot download.
+            // Keep only real videos: 11-char video id + a duration.
+            val duration = e.optDouble("duration", 0.0).toLong()
+            if (id.length != 11 || duration <= 0) continue
+            val itemUrl = "https://www.youtube.com/watch?v=$id"
+            if (items.any { it.url == itemUrl }) continue
             items += SearchItem(
                 title = e.optString("title", "Untitled"),
                 url = itemUrl,
-                durationSec = e.optDouble("duration", 0.0).toLong(),
+                durationSec = duration,
                 thumbnailUrl = thumbOf(e) ?: youtubeThumbnailUrl(itemUrl),
                 uploader = e.optString("uploader").ifEmpty { e.optString("channel") },
             )
