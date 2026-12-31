@@ -116,6 +116,7 @@ fun PlayerScreen(
     onOpenWith: (DownloadItem) -> Unit = {},
     onNext: (DownloadItem) -> Unit,
     onExtractAudio: (DownloadItem) -> Unit = {},
+    onFullscreenChanged: (Boolean) -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
     if (item == null || item.filePath == null || !File(item.filePath).exists()) {
@@ -136,9 +137,9 @@ fun PlayerScreen(
     }
 
     if (item.kind == MediaKind.AUDIO) {
-        AudioPlayerHost(item, queue, onBack, onShare, onOpenWith, onNext, onExtractAudio)
+        AudioPlayerHost(item, queue, onBack, onShare, onOpenWith, onNext, onExtractAudio, onFullscreenChanged)
     } else {
-        VideoPlayerHost(item, queue, onBack, onShare, onOpenWith, onNext, onExtractAudio)
+        VideoPlayerHost(item, queue, onBack, onShare, onOpenWith, onNext, onExtractAudio, onFullscreenChanged)
     }
 }
 
@@ -151,6 +152,7 @@ private fun AudioPlayerHost(
     onOpenWith: (DownloadItem) -> Unit = {},
     onNext: (DownloadItem) -> Unit,
     onExtractAudio: (DownloadItem) -> Unit = {},
+    onFullscreenChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     var controller by remember { mutableStateOf<MediaController?>(null) }
@@ -163,7 +165,7 @@ private fun AudioPlayerHost(
     LaunchedEffect(controller, item.id) {
         controller?.let { syncAudioQueue(it, item, queue) }
     }
-    PlayerContent(item, queue, controller, onBack, onShare, onOpenWith, onNext, onExtractAudio)
+    PlayerContent(item, queue, controller, onBack, onShare, onOpenWith, onNext, onExtractAudio, onFullscreenChanged)
 }
 
 /** Point the service queue at [item] within the downloaded-audio list,
@@ -225,6 +227,7 @@ private fun VideoPlayerHost(
     onOpenWith: (DownloadItem) -> Unit = {},
     onNext: (DownloadItem) -> Unit,
     onExtractAudio: (DownloadItem) -> Unit = {},
+    onFullscreenChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val player = remember(item.id) {
@@ -257,7 +260,7 @@ private fun VideoPlayerHost(
             player.release()
         }
     }
-    PlayerContent(item, queue, player, onBack, onShare, onOpenWith, onNext, onExtractAudio)
+    PlayerContent(item, queue, player, onBack, onShare, onOpenWith, onNext, onExtractAudio, onFullscreenChanged)
 }
 
 @Composable
@@ -270,6 +273,7 @@ private fun PlayerContent(
     onOpenWith: (DownloadItem) -> Unit = {},
     onNext: (DownloadItem) -> Unit,
     onExtractAudio: (DownloadItem) -> Unit = {},
+    onFullscreenChanged: (Boolean) -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
     val context = LocalContext.current
@@ -353,10 +357,29 @@ private fun PlayerContent(
     // Proper fullscreen: landscape lock + immersive system bars,
     // restored on exit or when leaving the screen.
     val activity = context as? Activity
+    // Tell MainActivity so it hides the bottom nav and drops the
+    // safe-area padding - otherwise the Scaffold bar stays visible
+    // under the video and it is not true fullscreen.
+    LaunchedEffect(fullscreen, item.kind) {
+        onFullscreenChanged(fullscreen && item.kind == MediaKind.VIDEO)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onFullscreenChanged(false) }
+    }
     DisposableEffect(fullscreen) {
         if (fullscreen && activity != null) {
             activity.requestedOrientation =
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            // Edge-to-edge into the cutout area + immersive bars.
+            WindowCompat.setDecorFitsSystemWindows(activity.window, false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                activity.window.attributes =
+                    activity.window.attributes.apply {
+                        layoutInDisplayCutoutMode =
+                            android.view.WindowManager.LayoutParams
+                                .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+            }
             val controller = WindowCompat.getInsetsController(
                 activity.window, activity.window.decorView)
             controller.systemBarsBehavior =
@@ -365,6 +388,15 @@ private fun PlayerContent(
             onDispose {
                 activity.requestedOrientation =
                     ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                WindowCompat.setDecorFitsSystemWindows(activity.window, true)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    activity.window.attributes =
+                        activity.window.attributes.apply {
+                            layoutInDisplayCutoutMode =
+                                android.view.WindowManager.LayoutParams
+                                    .LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                        }
+                }
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
         } else {
@@ -391,6 +423,7 @@ private fun PlayerContent(
                     PlayerView(ctx).apply {
                         this.player = player
                         useController = false
+                        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -512,6 +545,7 @@ private fun PlayerContent(
                     PlayerView(ctx).apply {
                         this.player = player
                         useController = false
+                        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
