@@ -186,6 +186,9 @@ fun HomeScreen(
      *  the phone-tied guest seed, so a cartoon avatar shows from the
      *  first entry. Null (person icon) only as a last-resort fallback. */
     avatarSeed: String? = null,
+    /** Settings defaults, used by quick save + format sheet. */
+    defaultQuality: String = "1080p MP4",
+    defaultAudio: String = "MP3 320k",
 ) {
     val c = LocalLinkoraColors.current
     val scope = rememberCoroutineScope()
@@ -399,6 +402,8 @@ fun HomeScreen(
                 ) {
                     MediaCard(
                         media = s.media, fromClipboard = s.fromClipboard,
+                        defaultQuality = defaultQuality,
+                        defaultAudio = defaultAudio,
                         onClose = onClear,
                         onQuickDownload = { format -> onDownload(s.media, format) },
                         onMoreFormats = { sheetFor = s.media },
@@ -406,6 +411,8 @@ fun HomeScreen(
                 } else {
                     ExtractorCard(
                         media = s.media, fromClipboard = s.fromClipboard,
+                        defaultQuality = defaultQuality,
+                        defaultAudio = defaultAudio,
                         onClose = onClear,
                         onDownload = { format -> onDownload(s.media, format) },
                         onMoreFormats = { sheetFor = s.media },
@@ -532,6 +539,8 @@ fun HomeScreen(
     sheetFor?.let { media ->
         FormatSheet(
             media = media,
+            defaultQuality = defaultQuality,
+            defaultAudio = defaultAudio,
             onDismiss = { sheetFor = null },
             onDownload = { format -> sheetFor = null; onDownload(media, format) },
         )
@@ -579,18 +588,66 @@ private fun qualityChip(format: FormatOption): String {
     return listOfNotNull(res, fpsOf(format)).joinToString(" ")
 }
 
+
+/** Height in px from a Settings default ("2160p MP4"/"4K MP4"). */
+private fun defaultHeightOf(defaultQuality: String): Int = when {
+    defaultQuality.startsWith("4K") -> 2160
+    else -> defaultQuality.filter { it.isDigit() }.toIntOrNull() ?: 1080
+}
+
+private fun heightOf(format: FormatOption): Int =
+    resolutionOf(format)?.dropLast(1)?.toIntOrNull() ?: 0
+
+/**
+ * The format quick save / the format sheet preselects: the user's
+ * Settings default when the video offers it, otherwise the closest
+ * quality at or below it (never a silent jump above, unless nothing
+ * below exists), falling back to the engine's recommended format.
+ */
+private fun preferredFormat(
+    formats: List<FormatOption>,
+    kind: MediaKind,
+    defaultQuality: String,
+    defaultAudio: String,
+): FormatOption? {
+    val pool = formats.filter { it.kind == kind }
+    if (pool.isEmpty()) return null
+    if (kind == MediaKind.AUDIO) {
+        val wantedId = when {
+            defaultAudio.startsWith("M4A") -> "m4a"
+            else -> "mp3-" + defaultAudio.filter { it.isDigit() }
+        }
+        return pool.firstOrNull { it.formatId == wantedId }
+            ?: pool.firstOrNull { it.recommended } ?: pool.first()
+    }
+    val wanted = defaultHeightOf(defaultQuality)
+    val withHeight = pool.filter { heightOf(it) > 0 }
+    if (withHeight.isEmpty()) {
+        return pool.firstOrNull { it.recommended } ?: pool.first()
+    }
+    // Exact height first (60fps variant wins at that height), then
+    // the highest height at or below the default, then the lowest
+    // above it.
+    return withHeight.filter { heightOf(it) == wanted }
+        .maxByOrNull { fpsOf(it)?.filter { ch -> ch.isDigit() }?.toIntOrNull() ?: 0 }
+        ?: withHeight.filter { heightOf(it) < wanted }
+            .maxWithOrNull(compareBy({ heightOf(it) }, { it.sizeBytes }))
+        ?: withHeight.minByOrNull { heightOf(it) }
+}
+
 @Composable
 private fun MediaCard(
     media: ResolvedMedia,
     fromClipboard: Boolean,
+    defaultQuality: String = "1080p MP4",
+    defaultAudio: String = "MP3 320k",
     onClose: () -> Unit,
     onQuickDownload: (FormatOption) -> Unit,
     onMoreFormats: () -> Unit,
 ) {
     val c = LocalLinkoraColors.current
     var kind by remember(media.url) { mutableStateOf(MediaKind.VIDEO) }
-    val best = media.formats.firstOrNull { it.kind == kind && it.recommended }
-        ?: media.formats.firstOrNull { it.kind == kind }
+    val best = preferredFormat(media.formats, kind, defaultQuality, defaultAudio)
 
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(c.surface)
@@ -657,12 +714,12 @@ private fun MediaCard(
                 .padding(5.dp),
         ) {
             val videoLabel = "Video " + (resolutionOf(
-                media.formats.firstOrNull { it.kind == MediaKind.VIDEO && it.recommended }
-                    ?: media.formats.firstOrNull { it.kind == MediaKind.VIDEO },
+                preferredFormat(media.formats, MediaKind.VIDEO,
+                    defaultQuality, defaultAudio),
             ) ?: "1080p")
-            val audioLabel = "Audio " + (media.formats
-                .firstOrNull { it.kind == MediaKind.AUDIO && it.recommended }
-                ?.ext?.uppercase() ?: "MP3")
+            val audioLabel = "Audio " + (preferredFormat(
+                media.formats, MediaKind.AUDIO, defaultQuality, defaultAudio,
+            )?.ext?.uppercase() ?: "MP3")
             listOf(MediaKind.VIDEO to videoLabel, MediaKind.AUDIO to audioLabel)
                 .forEach { (k, label) ->
                     val selected = kind == k
@@ -718,16 +775,19 @@ private fun MediaCard(
 private fun ExtractorCard(
     media: ResolvedMedia,
     fromClipboard: Boolean,
+    defaultQuality: String = "1080p MP4",
+    defaultAudio: String = "MP3 320k",
     onClose: () -> Unit,
     onDownload: (FormatOption) -> Unit,
     onMoreFormats: () -> Unit,
 ) {
     val c = LocalLinkoraColors.current
-    val video = media.formats.firstOrNull { it.kind == MediaKind.VIDEO && it.recommended }
-        ?: media.formats.firstOrNull { it.kind == MediaKind.VIDEO }
+    val video = preferredFormat(media.formats, MediaKind.VIDEO,
+        defaultQuality, defaultAudio)
     val audios = media.formats.filter { it.kind == MediaKind.AUDIO }
     var audio by remember(media.url) {
-        mutableStateOf(audios.firstOrNull { it.recommended } ?: audios.firstOrNull())
+        mutableStateOf(preferredFormat(media.formats, MediaKind.AUDIO,
+            defaultQuality, defaultAudio))
     }
     val res = resolutionOf(video)
     val size = video?.let { figmaBytes(it.sizeBytes) }?.takeIf { it != "\u2014" }
@@ -922,14 +982,18 @@ private fun ExtractorCard(
 @Composable
 fun FormatSheet(
     media: ResolvedMedia,
+    defaultQuality: String = "1080p MP4",
+    defaultAudio: String = "MP3 320k",
     onDismiss: () -> Unit,
     onDownload: (FormatOption) -> Unit,
 ) {
     val c = LocalLinkoraColors.current
     var kind by remember { mutableStateOf(MediaKind.VIDEO) }
     var selected by remember {
-        mutableStateOf(media.formats.firstOrNull { it.recommended && it.kind == MediaKind.VIDEO }
-            ?: media.formats.firstOrNull())
+        mutableStateOf(
+            preferredFormat(media.formats, MediaKind.VIDEO,
+                defaultQuality, defaultAudio) ?: media.formats.firstOrNull()
+        )
     }
     var saveToGallery by remember { mutableStateOf(true) }
 
@@ -978,8 +1042,9 @@ fun FormatSheet(
                                 .background(if (sel) c.surface else Color.Transparent)
                                 .clickable {
                                     kind = k
-                                    selected = media.formats.firstOrNull { it.kind == k && it.recommended }
-                                        ?: media.formats.firstOrNull { it.kind == k }
+                                    selected = preferredFormat(
+                                        media.formats, k,
+                                        defaultQuality, defaultAudio)
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
