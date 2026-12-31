@@ -139,6 +139,11 @@ fun HomeScreen(
     var searching by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<SearchItem>?>(null) }
     var searchError by remember { mutableStateOf<String?>(null) }
+    // Tapping a search result's download must open the format sheet
+    // directly (the resolved preview card sits far above the results,
+    // so without this the tap looks like it did nothing).
+    var pendingSearchSheet by remember { mutableStateOf(false) }
+    var resolvingUrl by remember { mutableStateOf<String?>(null) }
 
     // Back clears search results/query before leaving Home; format,
     // playlist and options sheets handle their own back first.
@@ -169,6 +174,15 @@ fun HomeScreen(
     // A resolved playlist opens its picker straight away (clipboard too).
     LaunchedEffect(state) {
         if (state is HomeState.PlaylistReady) playlistSheet = state.playlist
+        if (state is HomeState.Ready && pendingSearchSheet) {
+            pendingSearchSheet = false
+            resolvingUrl = null
+            sheetFor = state.media
+        }
+        if (state is HomeState.Failed) {
+            pendingSearchSheet = false
+            resolvingUrl = null
+        }
     }
 
     LazyColumn(
@@ -416,7 +430,13 @@ fun HomeScreen(
         val results = searchResults
         if (!results.isNullOrEmpty()) {
             itemsIndexed(results, key = { i, r -> "$i-${r.url}" }) { _, result ->
-                SearchResultRow(result) { onResolve(result.url) }
+                SearchResultRow(result, resolving = resolvingUrl == result.url) {
+                    if (resolvingUrl == null) {
+                        pendingSearchSheet = true
+                        resolvingUrl = result.url
+                        onResolve(result.url)
+                    }
+                }
             }
         }
 
@@ -1309,7 +1329,7 @@ fun PlaylistSheet(
 }
 
 @Composable
-private fun SearchResultRow(item: SearchItem, onClick: () -> Unit) {
+private fun SearchResultRow(item: SearchItem, resolving: Boolean = false, onClick: () -> Unit) {
     val c = LocalLinkoraColors.current
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
@@ -1333,7 +1353,13 @@ private fun SearchResultRow(item: SearchItem, onClick: () -> Unit) {
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
-        Icon(Icons.Filled.Download, "Download options", tint = c.accent,
-            modifier = Modifier.size(22.dp))
+        if (resolving) {
+            CircularProgressIndicator(
+                color = c.accent, strokeWidth = 2.5.dp,
+                modifier = Modifier.size(22.dp))
+        } else {
+            Icon(Icons.Filled.Download, "Download options", tint = c.accent,
+                modifier = Modifier.size(22.dp))
+        }
     }
 }
