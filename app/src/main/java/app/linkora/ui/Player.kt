@@ -101,6 +101,7 @@ import androidx.media3.ui.PlayerView
 import app.linkora.data.DownloadItem
 import app.linkora.data.MediaKind
 import app.linkora.data.Prefs
+import app.linkora.download.PublicDownloads
 import app.linkora.player.AudioController
 import app.linkora.player.VideoPip
 import app.linkora.theme.LocalLinkoraColors
@@ -108,7 +109,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import kotlin.math.abs
 import kotlin.math.sin
 import kotlin.math.cos
@@ -134,7 +134,10 @@ fun PlayerScreen(
     onFullscreenChanged: (Boolean) -> Unit,
 ) {
     val c = LocalLinkoraColors.current
-    if (item == null || item.filePath == null || !File(item.filePath).exists()) {
+    val context = LocalContext.current
+    if (item == null ||
+        !PublicDownloads.exists(context, item.filePath)
+    ) {
         Column(
             Modifier.fillMaxSize().background(c.canvas).padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -195,7 +198,7 @@ private fun AudioPlayerHost(
         onDispose { }
     }
     LaunchedEffect(controller, item.id) {
-        controller?.let { syncAudioQueue(it, item, queue) }
+        controller?.let { syncAudioQueue(context, it, item, queue) }
     }
     PlayerContent(item, queue, controller, onBack, onShare, onOpenWith, onNext, onExtractAudio, onFullscreenChanged)
 }
@@ -203,13 +206,14 @@ private fun AudioPlayerHost(
 /** Point the service queue at [item] within the downloaded-audio list,
  *  without restarting a song that is already playing. */
 private fun syncAudioQueue(
+    context: Context,
     controller: MediaController,
     item: DownloadItem,
     queue: List<DownloadItem>,
 ) {
     val audioQueue = queue.filter {
-        it.kind == MediaKind.AUDIO && it.filePath != null &&
-            File(it.filePath).exists()
+        it.kind == MediaKind.AUDIO &&
+            PublicDownloads.exists(context, it.filePath)
     }.ifEmpty { listOf(item) }
     val startIndex = audioQueue.indexOfFirst { it.id == item.id }
         .takeIf { it >= 0 } ?: 0
@@ -231,7 +235,7 @@ private fun syncAudioQueue(
                 audioQueue.map { entry ->
                     MediaItem.Builder()
                         .setMediaId(entry.id.toString())
-                        .setUri(Uri.fromFile(File(entry.filePath!!)))
+                        .setUri(PublicDownloads.playableUri(context, entry.filePath!!))
                         .setMediaMetadata(
                             MediaMetadata.Builder()
                                 .setTitle(entry.title)
@@ -264,7 +268,7 @@ private fun VideoPlayerHost(
     val context = LocalContext.current
     val player = remember(item.id) {
         ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(File(item.filePath!!).toURI().toString()))
+            setMediaItem(MediaItem.fromUri(PublicDownloads.playableUri(context, item.filePath!!)))
             prepare()
             playWhenReady = true
         }
@@ -1343,8 +1347,9 @@ private fun paddedTime(sec: Long): String {
  * shows in Photos/Gallery ("Save to Photos"). Runs off the UI thread.
  */
 private fun saveCopyToDevice(context: Context, item: DownloadItem): Boolean {
-    val src = item.filePath?.let { File(it) } ?: return false
-    if (!src.exists()) return false
+    // Source may be a public Download/Linkora content:// URI or a
+    // legacy app-private path; openInput handles both.
+    if (!PublicDownloads.exists(context, item.filePath)) return false
     val ext = item.ext.lowercase().ifBlank {
         if (item.kind == MediaKind.AUDIO) "mp3" else "mp4"
     }
@@ -1383,7 +1388,11 @@ private fun saveCopyToDevice(context: Context, item: DownloadItem): Boolean {
             runCatching { resolver.delete(uri, null, null) }
             return false
         }
-        out.use { o -> src.inputStream().use { it.copyTo(o) } }
+        out.use { o ->
+            val input = PublicDownloads.openInput(context, item.filePath)
+                ?: throw IllegalStateException("Source file unreadable")
+            input.use { it.copyTo(o) }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             values.clear()
             values.put(MediaStore.MediaColumns.IS_PENDING, 0)
