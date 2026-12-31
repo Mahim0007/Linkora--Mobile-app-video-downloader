@@ -2,11 +2,13 @@ package app.linkora.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import app.linkora.theme.ThemeMode
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -16,6 +18,7 @@ import javax.crypto.spec.GCMParameterSpec
 /** Lightweight settings store. SharedPreferences is enough and keeps the
  *  app small; tokens are stored here only as opaque strings from the server. */
 class Prefs(context: Context) {
+    private val appContext: Context = context.applicationContext
     private val sp: SharedPreferences =
         context.getSharedPreferences("linkora", Context.MODE_PRIVATE)
 
@@ -88,6 +91,47 @@ class Prefs(context: Context) {
     var avatarSeed: String?
         get() = sp.getString("avatar_seed", null)
         set(v) = sp.edit().putString("avatar_seed", v).apply()
+
+    private var cachedGuestAvatarSeed: String? = null
+
+    /**
+     * Seed for the guest cartoon avatar, tied to this phone.
+     *
+     * Derived from Settings.Secure.ANDROID_ID, which Android scopes
+     * to (device + user + app signing key): uninstalling and
+     * reinstalling Linkora on the same phone (same release key)
+     * yields the same ANDROID_ID, so the guest avatar is identical
+     * after reinstall — the phone "recognises" itself. A factory
+     * reset or a different phone gives a different avatar, as it
+     * should. Only a SHA-256 hash of the id is used as the seed;
+     * the raw ANDROID_ID is never stored or sent anywhere.
+     *
+     * Fallback (ANDROID_ID missing/blank, or the well-known broken
+     * emulator value): the persisted random deviceId — stable while
+     * installed, though it cannot survive an uninstall.
+     */
+    val guestAvatarSeed: String
+        get() {
+            cachedGuestAvatarSeed?.let { return it }
+            val androidId = runCatching {
+                Settings.Secure.getString(
+                    appContext.contentResolver,
+                    Settings.Secure.ANDROID_ID,
+                )
+            }.getOrNull()?.trim()?.lowercase()
+            val identity = if (!androidId.isNullOrEmpty() &&
+                androidId != "9774d56d682e549c"
+            ) {
+                "android-id:$androidId"
+            } else {
+                "device:${deviceId}"
+            }
+            val seed = MessageDigest.getInstance("SHA-256")
+                .digest("linkora-guest:$identity".toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+            cachedGuestAvatarSeed = seed
+            return seed
+        }
 
     // Auth tokens are encrypted with an Android Keystore key (AES-256-GCM)
     // before touching SharedPreferences, so a copied prefs file (backup,
