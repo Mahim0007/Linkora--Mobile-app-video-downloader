@@ -50,7 +50,7 @@ No account needed. History and files stay on your phone.
 | | Minimum |
 |---|---|
 | 📱 **Android version** | **Android 7.0 (Nougat, API 24)** or newer — Android 7 through 15+ |
-| 🧠 **Processor** | **64-bit ARM (arm64-v8a)** — virtually every phone since ~2016. Very old 32-bit-only phones are not supported |
+| 🧠 **Processor** | **64-bit ARM (`arm64-v8a`)** (`app-release.apk`) and **32-bit ARM (`armeabi-v7a`)** (`app-armeabi-v7a-release.apk`, e.g. Samsung Galaxy F13 / A13 / older budget devices) |
 | 🪶 **RAM** | **2 GB** minimum (4 GB recommended for the full experience) |
 | 💾 **Storage** | **~55 MB** APK download + room for your downloaded files |
 
@@ -64,17 +64,52 @@ About/Privacy/Terms · Error / empty / loading states
 
 ## 🏗️ Architecture
 
+Linkora uses a layered **Hybrid Extraction & Download Architecture** (Fast-Path + Fallback / Strategy Pattern) designed to deliver 1–3 s link resolution and high-speed downloads on 2 GB RAM Android phones while staying resilient against platform changes.
+
 ```text
-Android app (Kotlin + Jetpack Compose)
-  → on-device engine (bundled yt-dlp + FFmpeg) — resolve + download on the phone
-  → phone Downloads folder + on-device history
-  → optional server (FastAPI) — only for accounts, Google sign-in,
-    admin dashboard and login history
+Android App (Kotlin + Jetpack Compose + Material 3)
+ ├── 1. Hybrid Extraction Layer (Fast-Path + Fallback)
+ │    ├── YouTube Fast-Path   → NewPipeExtractor + shared OkHttpClient (1–3 s, zero Python boot)
+ │    ├── Social Fast-Path    → SocialFastExtractor (Reddit .json/DASH, X FxTwitter JSON, IG/FB og:video)
+ │    └── Universal Fallback  → youtubedl-android (yt-dlp Nightly + bundled Python) for playlists,
+ │                              age-gated/live/login-walled links, YouTube search, & error recovery
+ │
+ ├── 2. Parallel Segmented Download & Zero-Subprocess Muxing
+ │    ├── Parallel HTTP Range → up to 4 concurrent 3 MB segments written via RandomAccessFile/FileChannel
+ │    │                         (bypasses single-connection CDN throttling; auto-falls back to sequential)
+ │    ├── Native MediaMuxer   → Android MediaExtractor + MediaMuxer for lossless H.264/HEVC + AAC MP4
+ │    └── FFmpeg Fallback     → Bundled native libffmpeg.so (-c copy, VP9/AV1/Opus, MP3 320k–64k, M4A)
+ │
+ ├── 3. Concurrency, Resilience & Auto-Recovery (OnDevice)
+ │    ├── Kotlin Mutex + 15-min cooldown guarding all Nightly engine updates (zero file corruption)
+ │    ├── Non-blocking Dispatchers.IO startup init & stale check
+ │    └── Auto-Retry on HTTP 403 / extractor failure ("Updating engine..." live status + single retry)
+ │
+ ├── 4. Offline Queue, Playback & Persistence
+ │    ├── Bounded Download Queue (SQLite + RAM-aware Semaphore: 1 worker <= 2.5 GB RAM, else 2)
+ │    ├── Foreground DownloadService + Media3 ExoPlayer / MediaSessionService (background audio + PiP)
+ │    └── Public Download/Linkora MediaStore storage + auto-backup across app reinstalls
+ │
+ ├── 5. Split-ABI Distribution & CPU-Aware In-App Updater
+ │    └── Separate arm64-v8a (~55 MB) & armeabi-v7a (~50 MB) release APKs + automatic ABI matching
+ │
+ └── 6. Optional Server Backend (FastAPI)
+      └── Accounts, JWT refresh-token rotation, password recovery, admin dashboard & crash telemetry
 ```
 
-**Design target:** 100,000 concurrent users without crashing — queue +
-admission control + cache/dedupe + autoscaling workers + CDN delivery.
-The system slows down gracefully instead of falling over.
+### Core Architectures Used
+
+| Layer | Architecture / Pattern | Implementation |
+|---|---|---|
+| **Extraction** | Hybrid Fast-Path + Fallback (Strategy / Chain of Responsibility) | `YouTubeFastExtractor`, `SocialFastExtractor`, `NewPipeDownloader`, `OnDevice` |
+| **Download Transport** | Parallel Segmented Range Downloader (IDM-style) | 4× 3 MB HTTP `Range` workers writing via `FileChannel` + sequential fallback |
+| **Media Muxing** | Zero-Subprocess Native Muxer + FFmpeg Fallback | `NativeMuxer` (`MediaExtractor` + `MediaMuxer`) → `libffmpeg.so` |
+| **Engine Self-Healing** | Mutex-Guarded Nightly Auto-Update + Single Retry | `kotlinx.coroutines.sync.Mutex`, 15-min cooldown, `YoutubeDL.UpdateChannel.NIGHTLY` |
+| **Queue & Storage** | Persisted Bounded-Concurrency Worker Pool | `DownloadEngine` (SQLite + `Semaphore`), `PublicDownloads` (`MediaStore`), `Backup` |
+| **Playback** | Hardware-Accelerated Media3 Session + PiP | `PlaybackService` (`MediaSessionService`), `VideoPip`, `AudioController` |
+| **UI & State** | Declarative Unidirectional State (`StateFlow` + Jetpack Compose) | `Theme.kt` (Studio Graphite + Warm Paper), `Components.kt`, `Home.kt`, `Library.kt`, `Player.kt` |
+| **Packaging** | Split-ABI Packaging (`arm64-v8a` + `armeabi-v7a`) | `app/build.gradle.kts` ABI splits + ABI-aware `Updater.kt` |
+| **Optional Cloud** | Stateless REST API + Async Worker Queue (100k concurrent target) | `server/` (FastAPI, Argon2id, rate limiting, SSRF allowlist, signed URLs) |
 
 **Security:** parameterized queries (SQL-injection safe) · Argon2id password
 hashing · login rate-limiting with progressive delay + lockout · domain

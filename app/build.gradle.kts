@@ -8,17 +8,47 @@ android {
     namespace = "app.linkora"
     compileSdk = 35
 
+    val testAbiProp = findProperty("testAbi") as String?
+
     defaultConfig {
         applicationId = "app.linkora"
         minSdk = 24
         targetSdk = 35
-        versionCode = 31
-        versionName = "1.5.0"
-        // Only ship the ABIs real phones use -> smaller APK
-        ndk {
-            // Emulator CI passes -PtestAbi=x86_64 so the release APK can
-            // be launch-tested; real releases stay arm64-v8a only.
-            abiFilters += listOf((findProperty("testAbi") as String?) ?: "arm64-v8a")
+        versionCode = 32
+        versionName = "1.5.1"
+        if (testAbiProp != null) {
+            // Emulator CI passes -PtestAbi=x86_64 to build a single release APK.
+            ndk {
+                abiFilters += listOf(testAbiProp)
+            }
+        }
+    }
+
+    if (testAbiProp == null) {
+        // Per-ABI split APKs: keeps modern 64-bit phones at ~55 MB while
+        // shipping a separate ~50 MB 32-bit APK for devices with 32-bit Android
+        // userland (e.g. Samsung Galaxy F13 / A13 / M13).
+        splits {
+            abi {
+                isEnable = true
+                reset()
+                include("arm64-v8a", "armeabi-v7a")
+                isUniversalApk = false
+            }
+        }
+    }
+
+    applicationVariants.all {
+        if (testAbiProp == null && buildType.name == "release") {
+            outputs.all {
+                val out = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
+                val abi = out.getFilter(com.android.build.OutputFile.ABI)
+                out.outputFileName = when (abi) {
+                    "arm64-v8a" -> "app-release.apk"
+                    "armeabi-v7a" -> "app-armeabi-v7a-release.apk"
+                    else -> out.outputFileName
+                }
+            }
         }
     }
 
