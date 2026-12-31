@@ -47,9 +47,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          BODY="$(python3 -c 'import json;d=json.load(open("update.json"));print("\n".join(f"- **{x[\"name\"]}** {x[\"from\"]} -> {x[\"to\"]}: {x[\"reason\"]}" for x in d["incompatible"]))')"
-          gh issue list --state open --search "Manual engine upgrade required" --json number --jq 'length' | grep -q '^0$' && \
-            gh issue create --title "Manual engine upgrade required" --body "Skipped incompatible auto-update(s):\n$BODY" || true
+              BODY="$(python3 -c 'import json; d=json.load(open("update.json")); print("\n".join("- **" + x["name"] + "** " + x["from"] + " -> " + x["to"] + ": " + x["reason"] for x in d["incompatible"]))')"
+              gh issue list --state open --search "Manual engine upgrade required" --json number --jq 'length' | grep -q '^0$' && \
+              gh issue create --title "Manual engine upgrade required" --body "Skipped incompatible auto-update(s):\n$BODY" || true
 
       - name: Stop if no compatible updates
         if: steps.check.outputs.has_updates != 'true'
