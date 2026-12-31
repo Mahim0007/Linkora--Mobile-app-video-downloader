@@ -1,6 +1,19 @@
 package app.linkora.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -66,6 +79,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
@@ -98,6 +112,49 @@ sealed class HomeState {
     data class Ready(val media: ResolvedMedia, val fromClipboard: Boolean) : HomeState()
     data class PlaylistReady(val playlist: PlaylistInfo) : HomeState()
     data class Failed(val kind: ResolveResult.Kind, val message: String) : HomeState()
+}
+
+/**
+ * Entrance for the link-preview template (and its loading / error /
+ * playlist variants): when a link is pasted or detected from the
+ * clipboard, the card slides up, fades in and settles from a slight
+ * scale instead of popping in. Keyed by [entranceKey] so a new link
+ * replays it while recompositions of the same card do not.
+ * [expand] also animates the card's height so the sections below
+ * glide down instead of jumping; it stays off inside the format
+ * sheet, whose own slide-up already moves the whole surface.
+ */
+@Composable
+private fun PreviewCardEntrance(
+    entranceKey: Any,
+    expand: Boolean = true,
+    slideDivisor: Int = 3,
+    content: @Composable () -> Unit,
+) {
+    var visible by remember(entranceKey) { mutableStateOf(false) }
+    LaunchedEffect(entranceKey) { visible = true }
+    AnimatedVisibility(
+        visible = visible,
+        enter = slideInVertically(
+            animationSpec = tween(420, easing = FastOutSlowInEasing),
+        ) { it / slideDivisor } + fadeIn(tween(340)) + scaleIn(
+            initialScale = 0.96f,
+            animationSpec = tween(420, easing = FastOutSlowInEasing),
+            transformOrigin = TransformOrigin(0.5f, 0f),
+        ) + (if (expand) expandVertically(
+            expandFrom = Alignment.Top,
+            animationSpec = tween(420, easing = FastOutSlowInEasing),
+        ) else EnterTransition.None),
+        exit = slideOutVertically(tween(220)) { it / 4 } +
+            fadeOut(tween(180)) + scaleOut(
+                targetScale = 0.97f,
+                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                transformOrigin = TransformOrigin(0.5f, 0f),
+            ) + (if (expand) shrinkVertically(
+                shrinkTowards = Alignment.Top,
+                animationSpec = tween(220, easing = FastOutSlowInEasing),
+            ) else ExitTransition.None),
+    ) { content() }
 }
 
 @Composable
@@ -291,11 +348,19 @@ fun HomeScreen(
                     }
                 }
             }
-            is HomeState.Loading -> item { LoadingCard(s, onStop = onClear) }
+            is HomeState.Loading -> item {
+                PreviewCardEntrance("loading-" + s.url) {
+                    LoadingCard(s, onStop = onClear)
+                }
+            }
             is HomeState.Failed -> item {
-                ErrorCard(s.kind, s.message, onRetry = { onResolve(linkText) }, onClear = onClear)
+                PreviewCardEntrance("failed-" + s.message) {
+                    ErrorCard(s.kind, s.message,
+                        onRetry = { onResolve(linkText) }, onClear = onClear)
+                }
             }
             is HomeState.PlaylistReady -> item {
+                PreviewCardEntrance("playlist-" + s.playlist.title) {
                 Column(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
                         .background(c.surface)
@@ -323,8 +388,12 @@ fun HomeScreen(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.clickable { onClear() }.padding(6.dp))
                 }
+                }
             }
             is HomeState.Ready -> item {
+                // Clipboard-detected links land here too, so the
+                // clipboard preview card animates in the same way.
+                PreviewCardEntrance("ready-" + s.media.url) {
                 if (s.media.platform == Platform.YOUTUBE ||
                     s.media.platform == Platform.UNKNOWN
                 ) {
@@ -341,6 +410,7 @@ fun HomeScreen(
                         onDownload = { format -> onDownload(s.media, format) },
                         onMoreFormats = { sheetFor = s.media },
                     )
+                }
                 }
             }
         }
@@ -870,7 +940,11 @@ fun FormatSheet(
     ) {
         // Scrollable list + sticky Download button: with many formats
         // (4K..144p + MP3) the button used to fall off the bottom of
-        // the sheet with no way to reach it.
+        // the sheet with no way to reach it. The content also slides
+        // and fades in on top of the sheet's own slide-up entrance.
+        PreviewCardEntrance(
+            "format-" + media.url, expand = false, slideDivisor = 8,
+        ) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
         LazyColumn(Modifier.heightIn(max = 520.dp)) {
         item {
@@ -1041,6 +1115,7 @@ fun FormatSheet(
                 enabled = selected != null,
                 showDownloadIcon = true,
             ) { selected?.let(onDownload) }
+        }
         }
     }
 }
