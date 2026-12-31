@@ -89,18 +89,36 @@ object VideoPip {
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                 activity?.isInPictureInPictureMode == true)
 
-    fun setVideoSize(width: Int, height: Int, rotationDegrees: Int) {
+    fun setVideoSize(
+        width: Int,
+        height: Int,
+        rotationDegrees: Int,
+        pixelWidthHeightRatio: Float = 1f,
+    ) {
         if (width <= 0 || height <= 0) return
+        // Display aspect, not just coded size: anamorphic sources
+        // carry non-square pixels, and a PiP window shaped from
+        // the coded size alone would not match the picture the
+        // PlayerView renders - the video then sits in a corner
+        // of the window instead of filling it.
+        val par = if (pixelWidthHeightRatio > 0f) {
+            pixelWidthHeightRatio
+        } else {
+            1f
+        }
         val rotated = rotationDegrees == 90 || rotationDegrees == 270
-        val w = if (rotated) height else width
-        val h = if (rotated) width else height
+        val displayW = if (rotated) height.toFloat() else width * par
+        val displayH = if (rotated) width * par else height.toFloat()
         // PiP aspect must stay within ~0.418..2.39 or the system
         // throws; clamp ultra-wide / ultra-tall sources.
-        val ratio = w.toFloat() / h.toFloat()
+        val ratio = displayW / displayH
         aspectRatio = when {
             ratio > 2.39f -> Rational(239, 100)
             ratio < 0.418f -> Rational(418, 1000)
-            else -> Rational(w, h)
+            // Scaled integers keep the exact display ratio
+            // (including the pixel ratio) without huge values.
+            else -> Rational(
+                (ratio * 1000f).toInt().coerceAtLeast(1), 1000)
         }
     }
 
