@@ -53,6 +53,21 @@ class ModelsTest {
     }
 
     @Test
+    fun youtubeThumbnailDerivedFromLink() {
+        val expected = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"
+        assertEquals(expected, youtubeThumbnailUrl("https://youtu.be/dQw4w9WgXcQ?si=x"))
+        assertEquals(expected, youtubeThumbnailUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=4"))
+        assertEquals(expected, youtubeThumbnailUrl("https://m.youtube.com/watch?app=desktop&v=dQw4w9WgXcQ"))
+        assertEquals(expected, youtubeThumbnailUrl("https://www.youtube.com/shorts/dQw4w9WgXcQ"))
+        assertEquals(expected, youtubeThumbnailUrl("https://music.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertEquals(expected, youtubeThumbnailUrl("https://www.youtube.com/live/dQw4w9WgXcQ"))
+        assertEquals(expected, youtubeThumbnailUrl("https://www.youtube.com/embed/dQw4w9WgXcQ"))
+        assertNull(youtubeThumbnailUrl("https://www.instagram.com/reel/abc/"))
+        assertNull(youtubeThumbnailUrl("https://www.youtube.com/@somechannel"))
+        assertNull(youtubeThumbnailUrl(""))
+    }
+
+    @Test
     fun downloadProgressClamped() {
         fun item(total: Long, done: Long) = DownloadItem(
             id = 1, url = "u", title = "t", author = "a",
@@ -68,33 +83,25 @@ class ModelsTest {
 
     @Test
     fun preferredFormatHonorsSettingsAndFallsBack() {
+        // formatIds/details exactly as the on-device engine produces them
+        // (mp3-<kbps> / m4a, "<height>p · <fps>fps").
         val formats = listOf(
             FormatOption("v2160", MediaKind.VIDEO, "4K Ultra HD", "2160p · 60fps", 300, "mp4"),
             FormatOption("v1080", MediaKind.VIDEO, "Full HD", "1080p · 60fps", 140, "mp4", true),
             FormatOption("v720", MediaKind.VIDEO, "HD", "720p · 30fps", 70, "mp4"),
-            FormatOption("a320", MediaKind.AUDIO, "MP3 · 320 kbps", "320 kbps", 12, "mp3", true),
-            FormatOption("a128", MediaKind.AUDIO, "MP3 · 128 kbps", "128 kbps", 5, "mp3"),
-            FormatOption("am4a", MediaKind.AUDIO, "M4A · Original audio", "Original audio", 9, "m4a"),
+            FormatOption("mp3-320", MediaKind.AUDIO, "MP3 · 320 kbps", "320 kbps", 12, "mp3", true),
+            FormatOption("mp3-128", MediaKind.AUDIO, "MP3 · 128 kbps", "128 kbps", 5, "mp3"),
+            FormatOption("m4a", MediaKind.AUDIO, "M4A · Original", "Original audio", 9, "m4a"),
         )
         assertEquals("v720", pickPreferredFormat(formats, MediaKind.VIDEO, "720p MP4", "MP3 320k")?.formatId)
         assertEquals("v2160", pickPreferredFormat(formats, MediaKind.VIDEO, "4K MP4", "MP3 320k")?.formatId)
-        // Missing 360p falls back to recommended (1080p)
-        assertEquals("v1080", pickPreferredFormat(formats, MediaKind.VIDEO, "360p MP4", "MP3 320k")?.formatId)
-        assertEquals("a128", pickPreferredFormat(formats, MediaKind.AUDIO, "1080p MP4", "MP3 128k")?.formatId)
-        assertEquals("am4a", pickPreferredFormat(formats, MediaKind.AUDIO, "1080p MP4", "M4A 256k")?.formatId)
+        // Missing 1440p falls to the closest quality at/below it (1080p),
+        // never a silent jump up to 2160p.
+        assertEquals("v1080", pickPreferredFormat(formats, MediaKind.VIDEO, "1440p MP4", "MP3 320k")?.formatId)
+        // Nothing at/below 360p exists, so the lowest available (720p) wins.
+        assertEquals("v720", pickPreferredFormat(formats, MediaKind.VIDEO, "360p MP4", "MP3 320k")?.formatId)
+        assertEquals("mp3-128", pickPreferredFormat(formats, MediaKind.AUDIO, "1080p MP4", "MP3 128k")?.formatId)
+        assertEquals("m4a", pickPreferredFormat(formats, MediaKind.AUDIO, "1080p MP4", "M4A Original")?.formatId)
         assertNull(pickPreferredFormat(emptyList(), MediaKind.VIDEO, "1080p MP4", "MP3 320k"))
-    }
-
-    @Test
-    fun youtubeThumbnailExtraction() {
-        assertEquals(
-            "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
-            youtubeThumbnailUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
-        )
-        assertEquals(
-            "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
-            youtubeThumbnailUrl("https://youtu.be/dQw4w9WgXcQ?t=10"),
-        )
-        assertNull(youtubeThumbnailUrl("https://www.instagram.com/reel/abc/"))
     }
 }
