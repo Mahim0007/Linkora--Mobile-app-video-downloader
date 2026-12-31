@@ -58,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -94,6 +95,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.sin
+import kotlin.math.cos
+import kotlin.math.sqrt
 
 /**
  * Audio plays through the background [app.linkora.player.PlaybackService]
@@ -520,21 +523,11 @@ private fun PlayerContent(
                     .border(1.dp, c.border, RoundedCornerShape(26.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                val accent = c.accent; val ring = c.subtle
-                Canvas(Modifier.fillMaxSize().padding(36.dp)) {
-                    val r = size.minDimension / 4.4f
-                    val cy = size.height / 2
-                    listOf(size.width * 0.28f, size.width * 0.72f).forEachIndexed { i, cx ->
-                        drawCircle(ring, r, Offset(cx, cy),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(10f))
-                        if (i == 0) drawArc(accent, -90f, 250f, false,
-                            topLeft = Offset(cx - r, cy - r),
-                            size = androidx.compose.ui.geometry.Size(r * 2, r * 2),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(10f))
-                        drawCircle(ring, r * 0.34f, Offset(cx, cy),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(6f))
-                    }
-                }
+                CassetteReels(
+                    playing = playing,
+                    progress = if (duration > 0)
+                        (position.toFloat() / duration).coerceIn(0f, 1f) else 0f,
+                )
                 Text(
                     sideALabel(item),
                     color = c.mutedInk, fontSize = 11.sp, fontWeight = FontWeight.Bold,
@@ -824,6 +817,80 @@ private fun PlayerChip(modifier: Modifier, label: String, onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Text(label, color = c.ink, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+    }
+}
+
+
+/**
+ * Cassette deck: while audio plays both reels rotate (pause freezes
+ * them); tape visibly transfers left -> right with progress - the
+ * left tape pack shrinks, the right one grows (area-proportional,
+ * like a real cassette). Seeking jumps the packs to match.
+ */
+@Composable
+private fun CassetteReels(playing: Boolean, progress: Float) {
+    val c = LocalLinkoraColors.current
+    var angle by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(playing) {
+        if (!playing) return@LaunchedEffect
+        var last = withFrameMillis { it }
+        while (true) {
+            val now = withFrameMillis { it }
+            // ~90 degrees/sec, frame-rate independent.
+            angle = (angle + (now - last) * 0.09f) % 360f
+            last = now
+        }
+    }
+    val accent = c.accent; val ring = c.subtle
+    val tape = c.raised; val hub = c.secondaryInk
+    Canvas(Modifier.fillMaxSize().padding(36.dp)) {
+        val rMax = size.minDimension / 4.4f
+        val cy = size.height / 2
+        val p = progress.coerceIn(0f, 1f)
+        // Tape pack radius: area proportional to tape amount.
+        fun packRadius(amount: Float): Float {
+            val hubR = rMax * 0.34f
+            return sqrt(hubR * hubR + amount * (rMax * rMax - hubR * hubR))
+        }
+        // Tape strand between the packs (top tangent).
+        val lx = size.width * 0.28f; val rx = size.width * 0.72f
+        val leftR = packRadius(1f - p); val rightR = packRadius(p)
+        drawLine(
+            ring, Offset(lx, cy - leftR), Offset(rx, cy - rightR),
+            strokeWidth = 5f,
+        )
+        listOf(lx to leftR, rx to rightR).forEach { (cx, packR) ->
+            // Outer guide ring (Figma reel outline).
+            drawCircle(ring, rMax, Offset(cx, cy),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(10f))
+            // Tape pack: filled disc that grows/shrinks with progress.
+            drawCircle(tape, packR, Offset(cx, cy))
+            drawCircle(ring, packR, Offset(cx, cy),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(4f))
+            // Rotating spokes + hub so rotation is clearly visible.
+            for (i in 0 until 6) {
+                val a = Math.toRadians((angle + i * 60f).toDouble())
+                val inner = rMax * 0.16f; val outer = rMax * 0.30f
+                drawLine(
+                    hub,
+                    Offset(cx + inner * cos(a).toFloat(),
+                        cy + inner * sin(a).toFloat()),
+                    Offset(cx + outer * cos(a).toFloat(),
+                        cy + outer * sin(a).toFloat()),
+                    strokeWidth = 7f,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
+            }
+            drawCircle(hub, rMax * 0.34f, Offset(cx, cy),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(6f))
+            drawCircle(accent, rMax * 0.09f, Offset(cx, cy))
+        }
+        // Progress arc on left reel outer ring (Figma red arc, now
+        // filling with playback progress).
+        drawArc(accent, -90f, 360f * p, false,
+            topLeft = Offset(lx - rMax, cy - rMax),
+            size = androidx.compose.ui.geometry.Size(rMax * 2, rMax * 2),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(10f))
     }
 }
 
