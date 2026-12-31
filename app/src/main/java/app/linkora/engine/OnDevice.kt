@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * Limits (honest): private / login-required / age-locked content fails
  * with a clear error; platforms change often, so yt-dlp is updated
- * in-app weekly (see [updateIfStale]). Pause destroys the yt-dlp
+ * in-app daily (see [updateIfStale]). Pause destroys the yt-dlp
  * process; its .part file stays and resume continues it (--continue).
  */
 object OnDevice {
@@ -254,10 +254,16 @@ object OnDevice {
     private fun isRetryableDownloadError(lower: String): Boolean =
         listOf(
             "403", "forbidden", "429", "too many requests",
-            "not a bot", "confirm you", "po token", "potoken",
+            "not a bot", "confirm you", "po token", "potoken", "po-token",
             "sign in to confirm", "unable to extract", "player response",
             "requested format is not available", "no video formats",
             "missing a url", "sabr", "video unavailable",
+            // SABR / PO-token enforcement on the default client surfaces
+            // as this exact yt-dlp error (seen on Kaiser's phone,
+            // v1.3.6): it is NOT a dead video, another client serves it.
+            "page needs to be reloaded", "needs to be reloaded",
+            "only images are available", "login_required",
+            "the following content is not available on this app",
         ).any { it in lower }
 
     /** Height of [formatId] from the cached resolve JSON, 0 if unknown. */
@@ -273,11 +279,16 @@ object OnDevice {
         }.getOrDefault(0)
     }
 
-    /** Weekly in-app yt-dlp update so platform changes don't break downloads. */
+    /**
+     * Daily in-app yt-dlp update so platform changes don't break
+     * downloads. YouTube SABR/PO-token enforcement changes faster
+     * than weekly; a stale extractor is a top cause of 403 /
+     * "page needs to be reloaded" failures.
+     */
     fun updateIfStale(context: Context) {
         val prefs = context.getSharedPreferences("linkora_engine", Context.MODE_PRIVATE)
         val last = prefs.getLong("ytdlp_updated_at", 0L)
-        if (System.currentTimeMillis() - last < 7L * 24 * 3600 * 1000) return
+        if (System.currentTimeMillis() - last < 24L * 3600 * 1000) return
         if (!ensureInit(context)) return
         runCatching {
             YoutubeDL.getInstance()
@@ -316,6 +327,8 @@ object OnDevice {
         val m = message.orEmpty()
         val lower = m.lowercase()
         return when {
+            "page needs to be reloaded" in lower || "needs to be reloaded" in lower ->
+                "YouTube blocked this download path (SABR check). Tap retry - Linkora will use another path."
             "not a bot" in lower || "confirm you" in lower ->
                 "The platform is blocking automated access right now (bot check). Try again in a few minutes."
             "http error 403" in lower || "403: forbidden" in lower ->
@@ -394,7 +407,7 @@ object OnDevice {
         // clients may list fewer formats - still far better than an
         // error for a video that plainly exists.
         val clients: List<String?> = if (platform == Platform.YOUTUBE && !playlistLike) {
-            listOf(null, "android_vr", "web_safari", "tv")
+            listOf(null, "android_vr", "mweb", "web_embedded", "web_safari", "tv", "ios")
         } else listOf(null)
         var json: JSONObject? = null
         var lastError: IOException? = null
@@ -408,6 +421,8 @@ object OnDevice {
                 val retryable = listOf(
                     "unavailable", "not a bot", "403", "429", "sign in",
                     "unable to extract", "player response", "format is not available",
+                    "page needs to be reloaded", "needs to be reloaded",
+                    "po token", "potoken", "sabr", "only images are available",
                 ).any { it in raw }
                 if (!retryable) break
             }
@@ -638,17 +653,29 @@ object OnDevice {
         val wantedHeight = if (height > 0) height else heightFromInfo(infoJson, formatId)
         val isYouTube = Platform.fromUrl(normalizeUrl(url)) == Platform.YOUTUBE
 
+        // Stale extractor vs YouTube's fast-moving SABR/PO-token
+        // enforcement is a top failure cause: refresh yt-dlp before
+        // a YouTube download if it is over a day old. No-op when
+        // fresh, so the fast path stays fast.
+        if (isYouTube) updateIfStale(context.applicationContext)
+
         // (playerClient, useCachedInfoJson). First attempt is the fast
         // path; every retry re-extracts fresh - replaying the same
-        // cached stream URLs would just 403 again.
+        // cached stream URLs would just 403 again. android_vr goes
+        // FIRST among fallbacks: it is the client least gated by
+        // PO-token/SABR ("page needs to be reloaded" is a default
+        // client error, retrying default fresh second just repeats
+        // it). Default fresh stays as the last resort.
         val attempts: List<Pair<String?, Boolean>> = if (isYouTube) {
             listOf(
                 null to (infoFile != null),
-                null to false,
                 "android_vr" to false,
+                "mweb" to false,
+                "web_embedded" to false,
                 "web_safari" to false,
                 "tv" to false,
                 "ios" to false,
+                null to false,
             )
         } else {
             listOf(null to (infoFile != null), null to false)
