@@ -64,6 +64,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -344,14 +345,16 @@ private fun VideoPlayerHost(
         VideoPip.register(player)
         player.videoSize.takeIf { it.width > 0 }?.let {
             VideoPip.setVideoSize(
-                it.width, it.height, it.unappliedRotationDegrees)
+                it.width, it.height, it.unappliedRotationDegrees,
+                it.pixelWidthHeightRatio)
         }
         activity?.let { VideoPip.updateParams(it) }
         val pipListener = object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 VideoPip.setVideoSize(
                     videoSize.width, videoSize.height,
-                    videoSize.unappliedRotationDegrees)
+                    videoSize.unappliedRotationDegrees,
+                    videoSize.pixelWidthHeightRatio)
                 activity?.let { VideoPip.updateParams(it) }
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -650,27 +653,61 @@ private fun PlayerContent(
     }
 
     if (inPip) {
-        // Floating mini-player: just the video, filling the PiP
-        // window. No tap layer - the system owns taps here
-        // (expand back to the app) and shows the play/pause
+        // Floating mini-player: just the video, filling the
+        // WHOLE PiP window. No tap layer - the system owns taps
+        // here (expand back to the app) and shows the play/pause
         // RemoteAction from VideoPip params.
+        //
+        // Fill fix: RESIZE_MODE_FIT left the picture parked in
+        // the top-left corner whenever the window aspect and
+        // the surface size disagreed (stale surface from the
+        // full-size player box, clamped PiP aspect, user
+        // resizing the window). ZOOM scales the picture to
+        // cover the window edge to edge - with the PiP aspect
+        // now matching the display aspect (VideoPip), that is
+        // a fill, not a crop, for normal videos. key() forces
+        // a fresh PlayerView sized to the PiP window instead
+        // of reusing the full-screen surface, and update()
+        // re-asserts MATCH_PARENT + relayout on every pass.
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        this.player = player
-                        useController = false
-                        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                        )
-                    }
-                },
-                update = { it.player = player },
-                onRelease = { it.player = null },
-                modifier = Modifier.fillMaxSize(),
-            )
+            key(item.id) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            this.player = player
+                            useController = false
+                            resizeMode =
+                                androidx.media3.ui.AspectRatioFrameLayout
+                                    .RESIZE_MODE_ZOOM
+                            setShutterBackgroundColor(
+                                android.graphics.Color.BLACK)
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
+                        }
+                    },
+                    update = { view ->
+                        view.player = player
+                        view.resizeMode =
+                            androidx.media3.ui.AspectRatioFrameLayout
+                                .RESIZE_MODE_ZOOM
+                        if (view.layoutParams?.width !=
+                                ViewGroup.LayoutParams.MATCH_PARENT ||
+                            view.layoutParams?.height !=
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                        ) {
+                            view.layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
+                        }
+                        view.requestLayout()
+                    },
+                    onRelease = { it.player = null },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
         return
     }
