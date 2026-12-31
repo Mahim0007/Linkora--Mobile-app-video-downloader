@@ -2,6 +2,7 @@
 <!-- Android 11 and below: never back up auth tokens or the local DB. -->
 <full-backup-content>
     <exclude domain="sharedpref" path="linkora.xml" />
+    <exclude domain="sharedpref" path="youtubedl-android.xml" />
     <exclude domain="database" path="linkora.db" />
     <exclude domain="database" path="linkora.db-journal" />
     <exclude domain="database" path="linkora.db-wal" />
