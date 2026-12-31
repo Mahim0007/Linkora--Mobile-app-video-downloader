@@ -23,6 +23,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -369,10 +373,16 @@ private fun LinkoraRoot(
             }
         }
 
+        // Keyboard: targetSdk 35 is edge-to-edge, so adjustResize no
+        // longer shrinks the window — imePadding lifts the whole UI
+        // (auth form included) above the keyboard, and scrollable
+        // forms then bring the focused field into view.
+        val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
         Box(
             Modifier.fillMaxSize().then(
                 if (playerFullscreen) Modifier
                 else Modifier.statusBarsPadding().navigationBarsPadding()
+                    .imePadding()
             )
         ) {
         when (screen) {
@@ -498,7 +508,9 @@ private fun LinkoraRoot(
             Screen.MAIN -> Scaffold(
                 containerColor = if (playerFullscreen) Color.Black else c.canvas,
                 bottomBar = {
-                    if (!playerFullscreen) BottomNav(tab) { tab = it }
+                    // Hidden while typing so it doesn't float above
+                    // the keyboard and eat form space.
+                    if (!playerFullscreen && !imeVisible) BottomNav(tab) { tab = it }
                 },
             ) { padding ->
                 Box(Modifier.padding(padding)) {
