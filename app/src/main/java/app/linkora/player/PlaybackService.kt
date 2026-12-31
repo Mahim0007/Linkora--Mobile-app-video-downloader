@@ -210,6 +210,11 @@ private class ArtworkBitmapLoader(
     }
     private val cache = LruCache<String, Bitmap>(24)
 
+    // Media3 1.5.1 BitmapLoader requires this: we can decode any
+    // image/* artwork (jpeg/png/webp thumbnails via BitmapFactory).
+    override fun supportsMimeType(mimeType: String): Boolean =
+        mimeType.startsWith("image/")
+
     override fun loadBitmapFromMetadata(
         metadata: MediaMetadata,
     ): ListenableFuture<Bitmap>? {
