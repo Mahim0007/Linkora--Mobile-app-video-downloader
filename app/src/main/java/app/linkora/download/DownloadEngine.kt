@@ -395,6 +395,19 @@ class DownloadEngine(
         var lastBytes = 0L
         var maxPercent = 0f
         var lastTime = System.currentTimeMillis()
+        // Chosen height, so a 403 fallback client that lacks the exact
+        // formatId can take the best format at the same height instead
+        // of failing (or silently grabbing a different resolution).
+        val height = Regex("""(\d{3,4})p""").find(format.detail)
+            ?.groupValues?.get(1)?.toIntOrNull()
+            ?: when {
+                format.label.contains("4K", true) -> 2160
+                format.label.contains("2K", true) -> 1440
+                format.label.contains("Full HD", true) -> 1080
+                format.label.contains("Standard HD", true) -> 720
+                format.label.contains("SD", true) -> 480
+                else -> 0
+            }
         val produced = app.linkora.engine.OnDevice.download(
             context = context,
             itemId = item.id,
@@ -403,6 +416,7 @@ class DownloadEngine(
             formatId = format.formatId,
             dir = downloadDir(),
             baseName = baseName,
+            height = height,
         ) { percent ->
             // yt-dlp reports per-stream percent (video, then audio,
             // then merge with none): never let the UI go backwards.
