@@ -2,6 +2,11 @@ package app.linkora.ui
 
 import android.content.Context
 import android.os.Environment
+import android.os.StatFs
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,6 +44,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +87,145 @@ private fun formatStorageBytes(bytes: Long): String = when {
     bytes < 1_000_000 -> "%.0f KB".format(bytes / 1_000.0)
     bytes < 1_000_000_000 -> "%.1f MB".format(bytes / 1_000_000.0)
     else -> "%.2f GB".format(bytes / 1_000_000_000.0)
+}
+
+private data class PhoneStorage(val totalBytes: Long, val freeBytes: Long) {
+    val usedBytes: Long get() = (totalBytes - freeBytes).coerceAtLeast(0)
+}
+
+/** Whole-phone storage via StatFs on the volume Linkora downloads live on. */
+private fun phoneStorage(context: Context): PhoneStorage? = runCatching {
+    val dir = context.getExternalFilesDir(null) ?: Environment.getDataDirectory()
+    val stat = StatFs(dir.absolutePath)
+    PhoneStorage(stat.totalBytes, stat.availableBytes)
+}.getOrNull()
+
+/**
+ * Phone storage overview: total / used / free with an animated ring and a
+ * segmented bar splitting used space into Linkora downloads, Linkora cache,
+ * and everything else on the phone.
+ */
+@Composable
+private fun PhoneStorageCard(
+    phone: PhoneStorage,
+    downloadsBytes: Long,
+    cacheBytes: Long,
+) {
+    val c = LocalLinkoraColors.current
+    val total = phone.totalBytes.coerceAtLeast(1)
+    val usedFraction = (phone.usedBytes.toFloat() / total).coerceIn(0f, 1f)
+    val downloadsFraction = (downloadsBytes.toFloat() / total).coerceIn(0f, 1f)
+    val cacheFraction = (cacheBytes.toFloat() / total).coerceIn(0f, 1f)
+    val otherFraction = (usedFraction - downloadsFraction - cacheFraction).coerceAtLeast(0f)
+
+    val spec = tween<Float>(durationMillis = 900, easing = FastOutSlowInEasing)
+    val animUsed by animateFloatAsState(usedFraction, spec, label = "usedFraction")
+    val animDownloads by animateFloatAsState(downloadsFraction, spec, label = "downloadsFraction")
+    val animCache by animateFloatAsState(cacheFraction, spec, label = "cacheFraction")
+    val animOther by animateFloatAsState(otherFraction, spec, label = "otherFraction")
+
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(c.surface)
+            .border(1.dp, c.border, RoundedCornerShape(24.dp)).padding(20.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(104.dp), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val stroke = 13.dp.toPx()
+                    val inset = stroke / 2
+                    val arcSize = Size(size.width - stroke, size.height - stroke)
+                    val topLeft = Offset(inset, inset)
+                    drawArc(
+                        color = c.raised, startAngle = -90f, sweepAngle = 360f,
+                        useCenter = false, topLeft = topLeft, size = arcSize,
+                        style = Stroke(stroke, cap = StrokeCap.Round),
+                    )
+                    if (animUsed > 0f) {
+                        drawArc(
+                            color = c.accent, startAngle = -90f,
+                            sweepAngle = 360f * animUsed,
+                            useCenter = false, topLeft = topLeft, size = arcSize,
+                            style = Stroke(stroke, cap = StrokeCap.Round),
+                        )
+                    }
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        "${(animUsed * 100).toInt()}%",
+                        color = c.ink, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp,
+                    )
+                    Text("filled", color = c.secondaryInk, fontSize = 11.5.sp)
+                }
+            }
+            Spacer(Modifier.width(18.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Phone storage", color = c.ink,
+                    fontWeight = FontWeight.Bold, fontSize = 17.sp,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "${formatStorageBytes(phone.usedBytes)} used of " +
+                        formatStorageBytes(phone.totalBytes),
+                    color = c.secondaryInk, fontSize = 13.5.sp, lineHeight = 19.sp,
+                )
+                Text(
+                    "${formatStorageBytes(phone.freeBytes)} free",
+                    color = c.success, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp,
+                )
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        // Segmented usage bar: downloads | cache | other apps & files | free.
+        Row(
+            Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(7.dp))
+                .background(c.raised),
+        ) {
+            if (animDownloads > 0f) {
+                Box(Modifier.fillMaxSize().weight(animDownloads).background(c.accent))
+            }
+            if (animCache > 0f) {
+                Box(Modifier.fillMaxSize().weight(animCache).background(c.success))
+            }
+            if (animOther > 0f) {
+                Box(Modifier.fillMaxSize().weight(animOther).background(c.mutedInk))
+            }
+            val freeFraction = (1f - animDownloads - animCache - animOther)
+                .coerceAtLeast(0.0001f)
+            Spacer(Modifier.weight(freeFraction))
+        }
+        Spacer(Modifier.height(14.dp))
+        StorageLegendRow(c.accent, "Linkora downloads", downloadsBytes, total)
+        Spacer(Modifier.height(8.dp))
+        StorageLegendRow(c.success, "Linkora cache", cacheBytes, total)
+        Spacer(Modifier.height(8.dp))
+        StorageLegendRow(
+            c.mutedInk, "Other apps & files",
+            (phone.usedBytes - downloadsBytes - cacheBytes).coerceAtLeast(0), total,
+        )
+        Spacer(Modifier.height(8.dp))
+        StorageLegendRow(c.raised, "Free space", phone.freeBytes, total)
+    }
+}
+
+@Composable
+private fun StorageLegendRow(
+    color: androidx.compose.ui.graphics.Color,
+    label: String,
+    bytes: Long,
+    totalBytes: Long,
+) {
+    val c = LocalLinkoraColors.current
+    val percent = if (totalBytes > 0) bytes * 100.0 / totalBytes else 0.0
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(10.dp).clip(RoundedCornerShape(3.dp)).background(color))
+        Spacer(Modifier.width(10.dp))
+        Text(label, color = c.ink, fontSize = 13.5.sp, modifier = Modifier.weight(1f))
+        Text(
+            "${formatStorageBytes(bytes)} · ${"%.1f".format(percent)}%",
+            color = c.secondaryInk, fontSize = 13.sp,
+        )
+    }
 }
 
 /**
@@ -133,6 +281,16 @@ fun StorageScreen(
                 }
             }
             Spacer(Modifier.height(6.dp))
+        }
+        item {
+            // Re-read StatFs whenever downloads/cache change so the ring,
+            // bar and free space stay current after a clear/delete.
+            val phone = remember(downloadsBytes, cacheBytes, cacheRefresh) {
+                phoneStorage(context)
+            }
+            if (phone != null && phone.totalBytes > 0) {
+                PhoneStorageCard(phone, downloadsBytes, cacheBytes ?: 0)
+            }
         }
         item {
             Column(
