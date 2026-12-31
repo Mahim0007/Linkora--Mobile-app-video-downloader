@@ -1078,10 +1078,11 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "Downloads are saved in Linkora's private app folder " +
-                            "on this phone and listed in the Library, where " +
-                            "you can play or share them. Uninstalling Linkora " +
-                            "removes this folder and its files.",
+                        "Downloads are saved in this public folder on the " +
+                            "phone and listed in the Library, where you can " +
+                            "play or share them. Uninstalling Linkora does " +
+                            "not delete them - reinstall the app and they " +
+                            "come back into the Library automatically.",
                         color = c.secondaryInk, fontSize = 13.5.sp,
                     )
                 }
