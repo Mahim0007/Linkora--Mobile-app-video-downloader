@@ -48,19 +48,63 @@ object OnDevice {
     private fun cacheKey(url: String) = normalizeUrl(url)
 
     /**
-     * Canonical form: youtu.be/<id>?si=... and watch?v=<id>&si=...
-     * become plain watch?v=<id> (tracking params stripped). Other
-     * platforms: trim only.
+     * Canonical form for every platform. Share sheets hand us URLs
+     * buried in text and loaded with tracking params (?igsh=,
+     * ?fbclid=, ?si=, ?s=20, ?share_id=...) that make some
+     * extractors return login/empty pages, so: pull the first URL
+     * out of the text, drop the query except params the platform
+     * actually needs (YouTube v=/list=, Facebook watch v= and
+     * story ids), and fold mobile/short hosts onto the canonical
+     * host yt-dlp's extractor expects:
+     *  - youtu.be/<id>, shorts/live/embed -> watch?v=<id>
+     *  - fb.watch/<id>, facebook.com/share/v|share/r/<id>,
+     *    /reel/<id>, /watch?v=<id> (kept; yt-dlp follows the redirect)
+     *  - instagram.com/reel|reels|p|tv/<id>
+     *  - x.com / twitter.com / mobile.twitter.com /<user>/status/<id>
+     *  - reddit.com/r/<sub>/comments/<id>, /r/<sub>/s/<id> share
+     *    links, redd.it/<id>, v.redd.it/<id> (DASH video+audio)
      */
     fun normalizeUrl(raw: String): String {
-        val url = raw.trim()
+        var url = Regex("""https?://\S+""").find(raw.trim())?.value ?: raw.trim()
+        url = url.trimEnd('.', ',', ')', ']', '"', '\'')
         val ytId = Regex(
-            """(?i)(?:youtu\.be/|youtube\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/|v/))([A-Za-z0-9_-]{6,20})"""
+            """(?i)(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/|v/))([A-Za-z0-9_-]{6,20})"""
         ).find(url)?.groupValues?.getOrNull(1)
         if (ytId != null && "list=" !in url) {
             return "https://www.youtube.com/watch?v=$ytId"
         }
-        return url.substringBefore("&si=").substringBefore("?si=")
+        val lower = url.lowercase()
+        // Params that carry the video identity and must survive.
+        val keepParams = when {
+            "facebook.com/watch" in lower -> listOf("v")
+            "facebook.com/story" in lower || "story.php" in lower ->
+                listOf("story_fbid", "id")
+            "youtube" in lower -> listOf("v", "list")
+            else -> emptyList()
+        }
+        val base = url.substringBefore('?').substringBefore('#')
+        val query = url.substringAfter('?', "").substringBefore('#')
+        val kept = if (keepParams.isEmpty() || query.isEmpty()) "" else
+            query.split('&').filter { part ->
+                part.substringBefore('=') in keepParams
+            }.joinToString("&").let { if (it.isEmpty()) "" else "?$it" }
+        var out = base + kept
+        // Canonical hosts (mobile/old subdomains get bot-walled or
+        // login-walled more often than the main host).
+        out = out
+            .replace(Regex("""(?i)^https?://(m|mobile|touch)\.facebook\.com"""),
+                "https://www.facebook.com")
+            .replace(Regex("""(?i)^https?://(m|mobile)\.twitter\.com"""),
+                "https://x.com")
+            .replace(Regex("""(?i)^https?://(www\.)?twitter\.com"""),
+                "https://x.com")
+            .replace(Regex("""(?i)^https?://(old|new|m|mobile)\.reddit\.com"""),
+                "https://www.reddit.com")
+            .replace(Regex("""(?i)^https?://(www\.)?instagr\.am"""),
+                "https://www.instagram.com")
+        // Instagram's plural /reels/<id> share form -> /reel/<id>.
+        out = out.replace(Regex("""(?i)(instagram\.com)/reels/"""), "$1/reel/")
+        return out
     }
 
     // Raw info JSON from resolve, reused at download time via
@@ -386,23 +430,26 @@ object OnDevice {
         updateYtDlp(context)
     }
 
-    /** Failures where another player client / fresh extraction can win. */
-    private fun isRetryableDownloadError(lower: String): Boolean =
-        listOf(
-            "403", "forbidden", "429", "too many requests",
-            "not a bot", "confirm you", "po token", "potoken", "po-token",
-            "sign in to confirm", "unable to extract", "player response",
-            "requested format is not available", "no video formats",
-            "format is not available", "no formats found",
-            "no downloadable format", "requested format not available",
-            "missing a url", "sabr", "video unavailable",
-            // SABR / PO-token enforcement on the default client surfaces
-            // as this exact yt-dlp error (seen on Kaiser's phone,
-            // v1.3.6): it is NOT a dead video, another client serves it.
-            "page needs to be reloaded", "needs to be reloaded",
-            "only images are available", "login_required",
-            "the following content is not available on this app",
+    /**
+     * Failures no retry can fix (checked on the cleaned message).
+     * Everything else - 403/429, bot/login walls, expired signed
+     * URLs, SABR "page needs to be reloaded", format-list changes,
+     * fragment/network flakes on FB/IG/X/Reddit CDNs - gets the
+     * fresh-extract / alternate-client / generic retry chain,
+     * because platform extractors fail in too many wordings to
+     * whitelist and a second extraction very often just works.
+     */
+    private fun isPermanentError(message: String?): Boolean {
+        val lower = message.orEmpty().lowercase()
+        return listOf(
+            "this video is private", "private video",
+            "unavailable or was removed", "has been removed",
+            "age-restricted", "copyright",
+            "not available in your country", "blocked in your country",
+            "account associated with this video has been terminated",
+            "this link is not supported",
         ).any { it in lower }
+    }
 
     /** Height of [formatId] from the cached resolve JSON, 0 if unknown. */
     private fun heightFromInfo(infoJson: String?, formatId: String): Int {
@@ -516,7 +563,8 @@ object OnDevice {
         val platform = Platform.fromUrl(url)
         val playlistLike = "list=" in url || "/playlist" in url ||
             "facebook.com/watch" in url && "v=" !in url
-        fun buildRequest(client: String?) = YoutubeDLRequest(url).apply {
+        fun buildRequest(client: String?, generic: Boolean = false) =
+            YoutubeDLRequest(url).apply {
             addOption("--dump-single-json")
             addOption("--no-warnings")
             addOption("--ignore-config")
@@ -524,12 +572,18 @@ object OnDevice {
             // Some fallback clients return formats yt-dlp's default
             // selector rejects; we only need the format list here.
             addOption("--ignore-no-formats-error")
-            addOption("--socket-timeout", "10")
-            addOption("--retries", "1")
-            addOption("--extractor-retries", "1")
+            addOption("--socket-timeout", "15")
+            addOption("--retries", "3")
+            addOption("--extractor-retries", "3")
             addOption("--no-write-subs")
             addOption("--no-write-auto-subs")
             addOption("--no-write-comments")
+            if (generic) {
+                // Last resort for FB/IG/X/Reddit pages whose
+                // extractor is broken by a site change: the generic
+                // extractor still finds the og:video / direct mp4.
+                addOption("--force-generic-extractor")
+            }
             if (client != null) {
                 addOption("--extractor-args", "youtube:player_client=$client")
             }
@@ -543,14 +597,23 @@ object OnDevice {
         // client fine, so retry those before giving up. Fallback
         // clients may list fewer formats - still far better than an
         // error for a video that plainly exists.
-        val clients: List<String?> = if (platform == Platform.YOUTUBE && !playlistLike) {
-            listOf(null, null, "android_vr", "tv")
-        } else listOf(null)
+        // (playerClient, forceGeneric). YouTube gets alternate
+        // clients; every other platform gets a fresh-extract retry
+        // (FB/IG/X/Reddit extractors flake on rate-limit/login walls
+        // and signed-URL expiry) and finally the generic extractor.
+        val clients: List<Pair<String?, Boolean>> =
+            if (platform == Platform.YOUTUBE && !playlistLike) {
+                listOf(null to false, null to false, "android_vr" to false, "tv" to false)
+            } else if (playlistLike) {
+                listOf(null to false, null to false)
+            } else {
+                listOf(null to false, null to false, null to true)
+            }
         var json: JSONObject? = null
         var lastError: IOException? = null
-        for (client in clients) {
+        for ((client, generic) in clients) {
             try {
-                val candidate = execJson(context, buildRequest(client))
+                val candidate = execJson(context, buildRequest(client, generic))
                 // A client can "succeed" yet return a degraded format
                 // list (SABR: storyboards/audio only, or a single
                 // height) - that is how the sheet ended up showing
@@ -562,17 +625,28 @@ object OnDevice {
                 if (json == null ||
                     videoHeights(candidate).size > videoHeights(json!!).size
                 ) json = candidate
-                if (playlistLike || videoHeights(json!!).size >= 3) break
+                // YouTube: keep hunting until the list looks rich.
+                // Other platforms legitimately have 1-2 heights
+                // (FB sd/hd, an IG reel, a Reddit DASH ladder) or a
+                // single direct-media URL - accept those at once so
+                // resolve stays fast.
+                val enough = when {
+                    playlistLike || json!!.has("entries") -> true
+                    platform == Platform.YOUTUBE ->
+                        videoHeights(json!!).size >= 3
+                    else -> videoHeights(json!!).isNotEmpty() ||
+                        json!!.optString("url").isNotEmpty() ||
+                        (json!!.optJSONArray("formats")?.length() ?: 0) > 0
+                }
+                if (enough) break
             } catch (e: IOException) {
                 lastError = e
-                val raw = (e as? EngineFailure)?.raw?.lowercase().orEmpty()
-                val retryable = listOf(
-                    "unavailable", "not a bot", "403", "429", "sign in",
-                    "unable to extract", "player response", "format is not available",
-                    "page needs to be reloaded", "needs to be reloaded",
-                    "po token", "potoken", "sabr", "only images are available",
-                ).any { it in raw }
-                if (!retryable) break
+                // Retry every failure that is not clearly permanent:
+                // platform extractors flake in too many wordings
+                // (login wall, rate-limit, empty page, expired
+                // signature, JSON parse) to whitelist them all, and
+                // a fresh extract / generic pass often just works.
+                if (isPermanentError(e.message)) break
             }
         }
         if (json == null) {
@@ -584,6 +658,36 @@ object OnDevice {
             ) ResolveResult.Kind.PRIVATE else ResolveResult.Kind.UNKNOWN
             return ResolveResult.Error(kind, msg.ifBlank { "Could not read this link." })
         }
+        // IG carousel / X multi-video / FB album posts come back as
+        // "entries" even though the user pasted ONE post: resolve
+        // the first video entry directly instead of dead-ending in
+        // a playlist picker whose items point back at the same post.
+        if (!playlistLike && platform != Platform.YOUTUBE && json.has("entries")) {
+            val entries = json.optJSONArray("entries")
+            var entry: JSONObject? = null
+            if (entries != null) for (i in 0 until entries.length()) {
+                val e = entries.optJSONObject(i) ?: continue
+                if ((e.optJSONArray("formats")?.length() ?: 0) > 0 ||
+                    e.optString("url").isNotEmpty()
+                ) { entry = e; break }
+            }
+            if (entry != null) {
+                if (entry.optString("title").isEmpty()) {
+                    entry.put("title", json.optString("title", "Untitled"))
+                }
+                if (entry.optString("uploader").isEmpty()) {
+                    entry.put("uploader", json.optString("uploader"))
+                }
+                if (entry.optString("thumbnail").isEmpty()) {
+                    thumbOf(json)?.let { entry.put("thumbnail", it) }
+                }
+                synchronized(infoCache) {
+                    infoCache[cacheKey(url)] =
+                        CachedInfo(System.currentTimeMillis(), entry.toString())
+                }
+                return ResolveResult.Ok(parseMedia(url, platform, entry))
+            }
+        }
         if (json.optString("_type") == "playlist" || json.has("entries")) {
             val items = mutableListOf<PlaylistItem>()
             val entries = json.optJSONArray("entries")
@@ -594,7 +698,7 @@ object OnDevice {
                 items += PlaylistItem(
                     title = e.optString("title", "Untitled"),
                     url = itemUrl,
-                    durationSec = duration,
+                    durationSec = e.optDouble("duration", 0.0).toLong(),
                     thumbnailUrl = thumbOf(e) ?: youtubeThumbnailUrl(itemUrl),
                     uploader = e.optString("uploader").ifEmpty { e.optString("channel") },
                 )
@@ -657,6 +761,10 @@ object OnDevice {
             val f = raw.optJSONObject(i) ?: continue
             val id = f.optString("format_id")
             if (id.isEmpty()) continue
+            // Storyboards / thumbnails are not downloadable video.
+            if (f.optString("ext") == "mhtml" ||
+                f.optString("format_note").contains("storyboard", true)
+            ) continue
             // Effective height: portrait video (Shorts/Reels) is
             // 1080x1920 but everyone calls it 1080p, not 1920p/4K.
             val h = f.optInt("height", 0); val w = f.optInt("width", 0)
@@ -865,11 +973,12 @@ object OnDevice {
         val wantedHeight = if (height > 0) height else heightFromInfo(infoJson, formatId)
         val isYouTube = Platform.fromUrl(normalizeUrl(url)) == Platform.YOUTUBE
 
-        // Stale extractor vs YouTube's fast-moving SABR/PO-token
-        // enforcement is a top failure cause: refresh yt-dlp before
-        // a YouTube download if it is over a day old. No-op when
-        // fresh, so the fast path stays fast.
-        if (isYouTube) ensureEngineFresh(context.applicationContext)
+        // Stale extractor vs fast-moving platform changes (YouTube
+        // SABR/PO-token, FB/IG/X/Reddit site changes) is a top
+        // failure cause: refresh yt-dlp before any download if it
+        // is over a day old. No-op when fresh, so the fast path
+        // stays fast.
+        ensureEngineFresh(context.applicationContext)
 
         // (playerClient, useCachedInfoJson). First attempt is the fast
         // path; every retry re-extracts fresh - replaying the same
@@ -878,21 +987,34 @@ object OnDevice {
         // PO-token/SABR ("page needs to be reloaded" is a default
         // client error, retrying default fresh second just repeats
         // it). Default fresh stays as the last resort.
-        val attempts: List<Pair<String?, Boolean>> = if (isYouTube) {
+        // (playerClient, useCachedInfoJson, forceGenericExtractor)
+        val attempts: List<Triple<String?, Boolean, Boolean>> = if (isYouTube) {
             // Default client first (cached info, then fresh extract):
             // player_client overrides CAUSE page-reload/SABR errors on
             // current YouTube; overrides are last resort only.
             listOf(
-                null to (infoFile != null),
-                null to false,
-                "android_vr" to false,
-                "tv" to false,
+                Triple(null, infoFile != null, false),
+                Triple(null, false, false),
+                Triple("android_vr", false, false),
+                Triple("tv", false, false),
             )
         } else {
-            listOf(null to (infoFile != null), null to false)
+            // Facebook / Instagram / X / Reddit: cached info (fast),
+            // then fresh extraction (signed CDN URLs expire and
+            // extractors flake), then the generic extractor, which
+            // still finds og:video/direct mp4 when a site change
+            // breaks the dedicated extractor. Reddit DASH and IG
+            // dash video+audio merge via FFmpeg on every attempt.
+            listOf(
+                Triple(null, infoFile != null, false),
+                Triple(null, false, false),
+                Triple(null, false, true),
+            )
         }
 
-        fun buildRequest(client: String?, useInfo: Boolean, fallback: Boolean): YoutubeDLRequest {
+        fun buildRequest(
+            client: String?, useInfo: Boolean, generic: Boolean, fallback: Boolean,
+        ): YoutubeDLRequest {
             val request = if (useInfo && infoFile != null) {
                 YoutubeDLRequest(emptyList<String>())
             } else {
@@ -905,15 +1027,19 @@ object OnDevice {
                 if (client != null) {
                     addOption("--extractor-args", "youtube:player_client=$client")
                 }
+                if (generic) addOption("--force-generic-extractor")
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("--ignore-config")
                 addOption("--newline")
                 addOption("--continue")
-                // Parallel fragments for DASH/HLS sources; chunked HTTP
-                // avoids YouTube's single-connection throttling.
+                // Parallel fragments for DASH/HLS sources (Reddit,
+                // X, IG). Chunked HTTP avoids YouTube's
+                // single-connection throttling but some FB/IG CDN
+                // edges reject ranged chunk requests, so it stays
+                // YouTube-only.
                 addOption("--concurrent-fragments", "4")
-                addOption("--http-chunk-size", "10485760")
+                if (isYouTube) addOption("--http-chunk-size", "10485760")
                 // Never hang forever on a dead socket. Fallback attempts
                 // fail faster so a blocked client does not burn minutes
                 // of internal retries before the next client is tried.
@@ -937,23 +1063,28 @@ object OnDevice {
                         addOption("--audio-quality", "${kbps}K")
                     }
                 } else {
+                    // Universal fallback ladder, every platform:
+                    // exact chosen format -> same-height mp4/avc
+                    // (phone-playable) -> same-height anything ->
+                    // best mp4/avc -> bestvideo+bestaudio (Reddit/IG
+                    // DASH merge) -> progressive best (FB sd/hd, X
+                    // http variants, generic og:video). A format
+                    // list that changed between resolve and download
+                    // therefore still downloads instead of failing.
+                    val anyBest = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/" +
+                        "bestvideo[vcodec^=avc]+bestaudio/" +
+                        "bestvideo+bestaudio/best"
                     val selector = when {
-                        formatId.isEmpty() || formatId == "best" ->
-                            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+                        formatId.isEmpty() || formatId == "best" -> anyBest
                         wantedHeight > 0 ->
-                            // Exact format first; if this extraction no
-                            // longer lists it ("Requested format is not
-                            // available" - client format lists differ),
-                            // fall back to best at/below chosen height,
-                            // then best overall, instead of failing.
                             "$formatId+bestaudio[ext=m4a]/$formatId+bestaudio/$formatId/" +
                                 "bestvideo[height<=$wantedHeight][ext=mp4]+bestaudio[ext=m4a]/" +
+                                "bestvideo[height<=$wantedHeight][vcodec^=avc]+bestaudio/" +
                                 "bestvideo[height<=$wantedHeight]+bestaudio/" +
-                                "best[height<=$wantedHeight]/" +
-                                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+                                "best[height<=$wantedHeight]/" + anyBest
                         else ->
                             "$formatId+bestaudio[ext=m4a]/$formatId+bestaudio/$formatId/" +
-                                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+                                anyBest
                     }
                     addOption("-f", selector)
                     addOption("--merge-output-format", "mp4")
@@ -968,16 +1099,21 @@ object OnDevice {
                 if (!stillCurrent()) {
                     throw lastError ?: IOException("Download cancelled.")
                 }
-                val (client, useInfo) = attempt
+                val (client, useInfo, generic) = attempt
                 try {
                     YoutubeDL.getInstance()
-                        .execute(buildRequest(client, useInfo, fallback = index > 0),
+                        .execute(
+                            buildRequest(client, useInfo, generic, fallback = index > 0),
                             processId(itemId)) { progress, _, _ ->
                             onProgress(progress.coerceIn(0f, 100f))
                         }
                     val produced = dir.listFiles()
                         ?.filter { it.isFile && it.name.startsWith("$baseName.") &&
-                            !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
+                            !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") &&
+                            it.extension.lowercase() in setOf(
+                                "mp4", "mkv", "webm", "mov", "m4v", "3gp",
+                                "mp3", "m4a", "aac", "opus", "ogg", "wav",
+                            ) }
                         ?.maxByOrNull { it.length() }
                     if (produced != null && produced.length() > 0L) return produced
                     lastError = IOException(
@@ -1003,8 +1139,14 @@ object OnDevice {
                         )
                     }
                     lastError = IOException(cleanError(e.message))
-                    val retryable = isRetryableDownloadError(lower)
-                    if (!retryable || index == attempts.lastIndex || !stillCurrent()) {
+                    // Retry everything except clearly permanent
+                    // failures: fresh extraction / alternate client /
+                    // generic extractor is exactly what fixes 403s,
+                    // expired signed URLs and extractor flakes on
+                    // all five platforms.
+                    if (isPermanentError(lastError!!.message) ||
+                        index == attempts.lastIndex || !stillCurrent()
+                    ) {
                         throw lastError!!
                     }
                     // The cached stream URLs are poisoned (403): evict
