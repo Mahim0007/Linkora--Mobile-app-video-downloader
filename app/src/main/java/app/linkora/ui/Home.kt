@@ -448,6 +448,12 @@ fun HomeScreen(
 
     // A resolved playlist opens its picker straight away (clipboard too).
     LaunchedEffect(state) {
+        // Background quality enrich: if the format sheet is open
+        // for this link, swap in the richer format list (sheet
+        // state is keyed by URL, so the user's selection stays).
+        if (state is HomeState.Ready && sheetFor?.url == state.media.url) {
+            sheetFor = state.media
+        }
         if (state is HomeState.PlaylistReady) playlistSheet = state.playlist
         if (state is HomeState.Ready && pendingSearchSheet) {
             pendingSearchSheet = false
@@ -471,7 +477,7 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Wordmark()
+                Wordmark(Modifier.weight(1f, fill = false))
                 Row {
                     IconCircle(
                         Icons.Filled.Settings,
@@ -1284,7 +1290,11 @@ fun FormatSheet(
             "format-" + media.url, expand = false, slideDivisor = 8,
         ) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
-        LazyColumn(Modifier.heightIn(max = 520.dp)) {
+        // weight(fill=false): footer (save toggle + Download) is
+        // reserved first; the list shrinks in short windows
+        // instead of clipping the button off the sheet.
+        LazyColumn(Modifier.weight(1f, fill = false)
+            .heightIn(max = 520.dp)) {
         item {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1313,7 +1323,8 @@ fun FormatSheet(
                         val sel = kind == k
                         val available = media.formats.any { it.kind == k }
                         Box(
-                            Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(12.dp))
+                            Modifier.weight(1f).heightIn(min = 50.dp)
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(if (sel) c.surface else Color.Transparent)
                                 .clickable(enabled = available) {
                                     kind = k
