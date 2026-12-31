@@ -18,10 +18,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,11 +34,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
@@ -54,6 +59,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -351,9 +357,14 @@ private fun LinkoraRoot(
         val startingIds by app.engine.starting.collectAsState()
         val doneItems = items.filter { it.state == DownloadState.DONE }
 
+        // Generation guard: a slow earlier resolve (or its
+        // background quality-enrich update) must never overwrite
+        // the state of a newer paste.
+        var resolveGeneration by remember { mutableStateOf(0) }
         fun resolve(url: String, fromClipboard: Boolean = false) {
             val clean = url.trim()
             if (clean.isEmpty()) return
+            val generation = ++resolveGeneration
             linkText = clean
             homeState = HomeState.Loading(url = clean)
             // Instant title/thumbnail (oEmbed) while formats resolve.
@@ -362,7 +373,8 @@ private fun LinkoraRoot(
                 if (preview != null) {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                         val cur = homeState
-                        if (cur is HomeState.Loading && cur.url == clean) {
+                        if (generation == resolveGeneration &&
+                            cur is HomeState.Loading && cur.url == clean) {
                             homeState = cur.copy(
                                 previewTitle = preview.title,
                                 previewAuthor = preview.author,
@@ -373,10 +385,28 @@ private fun LinkoraRoot(
                 }
             }
             scope.launch {
-                homeState = when (val r = app.api.resolve(clean)) {
-                    is ResolveResult.Ok -> HomeState.Ready(r.media, fromClipboard)
-                    is ResolveResult.Playlist -> HomeState.PlaylistReady(r.playlist)
-                    is ResolveResult.Error -> HomeState.Failed(r.kind, r.message)
+                // onUsable: options on screen as soon as a usable
+                // format list exists (~5 s target); the final
+                // result replaces it with all qualities.
+                val result = app.api.resolve(clean) { usable ->
+                    if (usable is ResolveResult.Ok) {
+                        scope.launch {
+                            if (generation == resolveGeneration) {
+                                homeState = HomeState.Ready(
+                                    usable.media, fromClipboard)
+                            }
+                        }
+                    }
+                }
+                if (generation == resolveGeneration) {
+                    homeState = when (result) {
+                        is ResolveResult.Ok ->
+                            HomeState.Ready(result.media, fromClipboard)
+                        is ResolveResult.Playlist ->
+                            HomeState.PlaylistReady(result.playlist)
+                        is ResolveResult.Error ->
+                            HomeState.Failed(result.kind, result.message)
+                    }
                 }
             }
         }
@@ -406,7 +436,9 @@ private fun LinkoraRoot(
         }
 
         LaunchedEffect(Unit) {
-            delay(1400)
+            // Short splash: clipboard/shared-link fetching should
+            // start almost immediately, not after a long logo hold.
+            delay(800)
             if (app.prefs.onboardingDone) {
                 enterMain()
             } else {
@@ -523,11 +555,35 @@ private fun LinkoraRoot(
         // forms then bring the focused field into view.
         val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
         val screenSlidePx = with(LocalDensity.current) { 56.dp.toPx() }
+        // Large screens (tablets, unfolded foldables): keep the
+        // phone layout at a readable max width, centered, instead
+        // of stretching rows edge to edge. Landscape phones (short
+        // height) and fullscreen/PiP are never capped.
+        val configuration = LocalConfiguration.current
+        val capContentWidth = !playerFullscreen && !VideoPip.inPip &&
+            configuration.screenWidthDp >= 600 &&
+            configuration.screenHeightDp >= 600
+        Box(
+            Modifier.fillMaxSize().background(
+                if (playerFullscreen || VideoPip.inPip) Color.Black
+                else c.canvas
+            ),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+        Box(
+            Modifier.then(
+                if (capContentWidth) {
+                    Modifier.fillMaxHeight().widthIn(max = 680.dp)
+                        .fillMaxWidth()
+                } else Modifier.fillMaxSize()
+            )
+        ) {
         Box(
             Modifier.fillMaxSize().then(
                 if (playerFullscreen || VideoPip.inPip) Modifier
-                else Modifier.statusBarsPadding().navigationBarsPadding()
-                    .imePadding()
+                // safeDrawing = status + navigation + display
+                // cutout, so landscape content clears side notches.
+                else Modifier.safeDrawingPadding().imePadding()
             ).graphicsLayer {
                 alpha = 0.3f + 0.7f * screenAnim.value
                 translationX = (1f - screenAnim.value) * screenSlidePx
@@ -886,9 +942,12 @@ private fun LinkoraRoot(
             )
         }
         }
+        }
+        }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SplashScreen() {
     val c = LocalLinkoraColors.current
@@ -896,7 +955,13 @@ private fun SplashScreen() {
         Modifier.fillMaxSize().background(c.canvas),
         contentAlignment = Alignment.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        // Scrollable so landscape / split-screen / large font
+        // never clips the logo or version line.
+        Column(
+            Modifier.verticalScroll(rememberScrollState())
+                .padding(vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             LogoMark(92)
             Spacer(Modifier.height(22.dp))
             Text("Linkora", color = c.ink, fontSize = 38.sp, fontWeight = FontWeight.ExtraBold)
@@ -904,7 +969,14 @@ private fun SplashScreen() {
             Text("Save video & audio from any link", color = c.secondaryInk, fontSize = 15.sp)
             Spacer(Modifier.height(16.dp))
             // S01 platform row: one chip per supported platform.
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            // FlowRow: chips wrap to a second line on narrow
+            // phones instead of clipping off the edge.
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(
+                    6.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(horizontal = 24.dp),
+            ) {
                 listOf(Platform.YOUTUBE, Platform.INSTAGRAM, Platform.FACEBOOK,
                     Platform.X, Platform.REDDIT).forEach { platform ->
                     Row(
@@ -924,7 +996,7 @@ private fun SplashScreen() {
                     }
                 }
             }
-            Spacer(Modifier.height(64.dp))
+            Spacer(Modifier.height(40.dp))
             LinearProgressIndicator(
                 modifier = Modifier.width(150.dp).height(4.dp)
                     .clip(RoundedCornerShape(2.dp)),
