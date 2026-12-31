@@ -53,6 +53,12 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("queue_alerts", true)
         set(v) = sp.edit().putBoolean("queue_alerts", v).apply()
 
+    /** Audio repeat mode: 0=off, 1=repeat all (queue), 2=repeat one.
+     *  Persisted like every standard audio player. */
+    var repeatMode: Int
+        get() = sp.getInt("repeat_mode", 0).coerceIn(0, 2)
+        set(v) = sp.edit().putInt("repeat_mode", v.coerceIn(0, 2)).apply()
+
     var wifiOnly: Boolean
         get() = sp.getBoolean("wifi_only", false)
         set(v) = sp.edit().putBoolean("wifi_only", v).apply()
