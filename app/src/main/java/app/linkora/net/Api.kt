@@ -206,8 +206,9 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
                 "Paste a valid YouTube, Instagram, Facebook, X, or Reddit video link."
             )
         }
-        if (base().isEmpty()) return@withContext
-            app.linkora.engine.OnDevice.resolve(context, url, onUsable)
+        if (base().isEmpty()) {
+            return@withContext app.linkora.engine.OnDevice.resolve(context, url, onUsable)
+        }
         try {
             val bodyText = JSONObject().put("url", url).toString()
             val resp = executeWithRefresh { token ->
