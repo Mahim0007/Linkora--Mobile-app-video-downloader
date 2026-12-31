@@ -255,8 +255,11 @@ private fun queueGalleryExport(
 
 /** Copy a finished download into the device media library. */
 private fun exportCopyToDeviceLibrary(context: Context, item: DownloadItem): Boolean {
-    val src = item.filePath?.let { File(it) } ?: return false
-    if (!src.exists()) return false
+    // Source may be a public Download/Linkora content:// URI or a
+    // legacy app-private path; openInput handles both.
+    if (!app.linkora.download.PublicDownloads.exists(context, item.filePath)) {
+        return false
+    }
     val ext = item.ext.lowercase().ifBlank {
         if (item.kind == MediaKind.AUDIO) "mp3" else "mp4"
     }
@@ -288,7 +291,12 @@ private fun exportCopyToDeviceLibrary(context: Context, item: DownloadItem): Boo
     val uri = resolver.insert(collection, values) ?: return false
     return try {
         val out = resolver.openOutputStream(uri) ?: return false
-        out.use { o -> src.inputStream().use { it.copyTo(o) } }
+        out.use { o ->
+            val input = app.linkora.download.PublicDownloads
+                .openInput(context, item.filePath)
+                ?: throw IllegalStateException("Source file unreadable")
+            input.use { it.copyTo(o) }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             values.clear()
             values.put(MediaStore.MediaColumns.IS_PENDING, 0)
