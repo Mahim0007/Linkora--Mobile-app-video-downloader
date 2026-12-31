@@ -195,7 +195,10 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
                 prefs.sessionId?.let { header("X-Session-Id", it) }
             }
 
-    suspend fun resolve(url: String): ResolveResult = withContext(Dispatchers.IO) {
+    suspend fun resolve(
+        url: String,
+        onUsable: ((ResolveResult) -> Unit)? = null,
+    ): ResolveResult = withContext(Dispatchers.IO) {
         val platform = Platform.fromUrl(url)
         if (platform == Platform.UNKNOWN) {
             return@withContext ResolveResult.Error(
@@ -203,7 +206,8 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
                 "Paste a valid YouTube, Instagram, Facebook, X, or Reddit video link."
             )
         }
-        if (base().isEmpty()) return@withContext app.linkora.engine.OnDevice.resolve(context, url)
+        if (base().isEmpty()) return@withContext
+            app.linkora.engine.OnDevice.resolve(context, url, onUsable)
         try {
             val bodyText = JSONObject().put("url", url).toString()
             val resp = executeWithRefresh { token ->
