@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -54,7 +56,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
     packaging {
         // youtubedl-android ships native python/ffmpeg binaries that
@@ -71,6 +72,12 @@ android {
             "META-INF/LICENSE*",
             "META-INF/NOTICE*"
         )
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 
@@ -101,7 +108,6 @@ dependencies {
     // Thumbnails with bounded memory cache
     implementation("io.coil-kt:coil-compose:2.7.0")
     // Fast YouTube extractor (1-3s pure JVM/OkHttp, no Python boot).
-    // v0.27.1 is the latest Java-17 release compatible with Kotlin 2.0 / AGP 8.7.
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.4")
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
     // On-device yt-dlp + FFmpeg engine (SnapTube-style, no server):
