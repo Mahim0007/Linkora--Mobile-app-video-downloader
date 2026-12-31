@@ -74,7 +74,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -1029,10 +1035,13 @@ private fun PlayerChip(modifier: Modifier, label: String, onClick: () -> Unit) {
 
 
 /**
- * Cassette deck: while audio plays both reels rotate (pause freezes
- * them); tape visibly transfers left -> right with progress - the
- * left tape pack shrinks, the right one grows (area-proportional,
- * like a real cassette). Seeking jumps the packs to match.
+ * Cassette deck (Kaiser's design): BOTH reels fill together, in
+ * lockstep, as the audio advances. The red fill starts at the top
+ * of each wheel and its front edge travels gradually downward -
+ * top half red at 50%, the whole wheel red when the song ends -
+ * while a red arc sweeps around both outer rings from the top,
+ * down the sides, to the bottom. Both wheels rotate while playing
+ * (pause freezes them); seeking moves both fills to match.
  */
 @Composable
 private fun CassetteReels(playing: Boolean, progress: Float) {
@@ -1048,56 +1057,154 @@ private fun CassetteReels(playing: Boolean, progress: Float) {
             last = now
         }
     }
+    // Progress arrives in ~400ms steps; ease it so the red front
+    // glides downward instead of jumping.
+    val animatedProgress by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = androidx.compose.animation.core.tween(
+            durationMillis = 450,
+            easing = androidx.compose.animation.core.LinearEasing,
+        ),
+        label = "cassetteFill",
+    )
     val accent = c.accent; val ring = c.subtle
-    val tape = c.raised; val hub = c.secondaryInk
+    val tape = c.raised; val ink = c.ink; val surface = c.surface
     Canvas(Modifier.fillMaxSize().padding(36.dp)) {
-        val rMax = size.minDimension / 4.4f
+        val r = size.minDimension / 4.4f
         val cy = size.height / 2
-        val p = progress.coerceIn(0f, 1f)
-        // Tape pack radius: area proportional to tape amount.
-        fun packRadius(amount: Float): Float {
-            val hubR = rMax * 0.34f
-            return sqrt(hubR * hubR + amount * (rMax * rMax - hubR * hubR))
-        }
-        // Tape strand between the packs (top tangent).
+        val p = animatedProgress.coerceIn(0f, 1f)
         val lx = size.width * 0.28f; val rx = size.width * 0.72f
-        val leftR = packRadius(1f - p); val rightR = packRadius(p)
-        drawLine(
-            ring, Offset(lx, cy - leftR), Offset(rx, cy - rightR),
-            strokeWidth = 5f,
-        )
-        listOf(lx to leftR, rx to rightR).forEach { (cx, packR) ->
-            // Outer guide ring (Figma reel outline).
-            drawCircle(ring, rMax, Offset(cx, cy),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(10f))
-            // Tape pack: filled disc that grows/shrinks with progress.
-            drawCircle(tape, packR, Offset(cx, cy))
-            drawCircle(ring, packR, Offset(cx, cy),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(4f))
-            // Rotating spokes + hub so rotation is clearly visible.
+
+        // Tape strand joining the two wheels along the top; the red
+        // portion grows with progress, tying the pair together.
+        drawLine(ring, Offset(lx, cy - r), Offset(rx, cy - r),
+            strokeWidth = 5f)
+        if (p > 0f) {
+            drawLine(
+                accent, Offset(lx, cy - r),
+                Offset(lx + (rx - lx) * p, cy - r),
+                strokeWidth = 5f,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            )
+        }
+
+        // Identical treatment for both wheels: same size, same fill.
+        listOf(lx, rx).forEach { cx ->
+            val center = Offset(cx, cy)
+            // Base disc + faint tape grooves.
+            drawCircle(tape, r, center)
+            for (groove in listOf(0.86f, 0.70f, 0.54f)) {
+                drawCircle(
+                    ring.copy(alpha = 0.55f), r * groove, center,
+                    style = Stroke(2.5f),
+                )
+            }
+
+            // Red fill: clipped to the wheel, front edge descending
+            // from the top (p=0) to the bottom (p=1).
+            if (p > 0f) {
+                val top = cy - r
+                val frontY = top + 2f * r * p
+                val wheel = Path().apply {
+                    addOval(Rect(cx - r, top, cx + r, cy + r))
+                }
+                clipPath(wheel) {
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                accent.copy(alpha = 0.95f),
+                                accent.copy(alpha = 0.62f),
+                            ),
+                            startY = top,
+                            endY = cy + r,
+                        ),
+                        topLeft = Offset(cx - r, top),
+                        size = Size(2f * r, frontY - top),
+                    )
+                    // Grooves stay faintly visible through the fill.
+                    for (groove in listOf(0.86f, 0.70f, 0.54f)) {
+                        drawCircle(
+                            Color.White.copy(alpha = 0.16f),
+                            r * groove, center, style = Stroke(2.5f),
+                        )
+                    }
+                }
+                // Glowing leading edge where the fill has reached -
+                // the chord across the wheel at the front line.
+                if (p < 1f) {
+                    val dy = frontY - cy
+                    val halfChord = sqrt(maxOf(r * r - dy * dy, 0f))
+                    drawLine(
+                        accent.copy(alpha = 0.35f),
+                        Offset(cx - halfChord, frontY),
+                        Offset(cx + halfChord, frontY),
+                        strokeWidth = 14f,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                    )
+                    drawLine(
+                        Color.White.copy(alpha = 0.85f),
+                        Offset(cx - halfChord, frontY),
+                        Offset(cx + halfChord, frontY),
+                        strokeWidth = 4f,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                    )
+                }
+            }
+
+            // Outer guide ring, then the red progress arc sweeping
+            // from the top down around BOTH wheels.
+            drawCircle(ring, r, center, style = Stroke(10f))
+            if (p > 0f) {
+                drawArc(
+                    accent, -90f, 360f * p, false,
+                    topLeft = Offset(cx - r, cy - r),
+                    size = Size(2f * r, 2f * r),
+                    style = Stroke(
+                        10f,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                    ),
+                )
+            }
+
+            // Rotating arms over the fill so the spin stays visible
+            // at every fill level, on both wheels together.
             for (i in 0 until 6) {
                 val a = Math.toRadians((angle + i * 60f).toDouble())
-                val inner = rMax * 0.16f; val outer = rMax * 0.30f
+                val inner = r * 0.30f; val outer = r * 0.60f
                 drawLine(
-                    hub,
+                    ink.copy(alpha = 0.72f),
                     Offset(cx + inner * cos(a).toFloat(),
                         cy + inner * sin(a).toFloat()),
                     Offset(cx + outer * cos(a).toFloat(),
                         cy + outer * sin(a).toFloat()),
+                    strokeWidth = 9f,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
+                drawCircle(
+                    ink.copy(alpha = 0.72f), r * 0.055f,
+                    Offset(cx + outer * cos(a).toFloat(),
+                        cy + outer * sin(a).toFloat()),
+                )
+            }
+            // Hub: solid centre disc, ring, spokes, red core.
+            drawCircle(surface, r * 0.30f, center)
+            drawCircle(ink.copy(alpha = 0.72f), r * 0.30f, center,
+                style = Stroke(6f))
+            for (i in 0 until 6) {
+                val a = Math.toRadians((angle + i * 60f).toDouble())
+                drawLine(
+                    ink.copy(alpha = 0.72f),
+                    Offset(cx + r * 0.13f * cos(a).toFloat(),
+                        cy + r * 0.13f * sin(a).toFloat()),
+                    Offset(cx + r * 0.24f * cos(a).toFloat(),
+                        cy + r * 0.24f * sin(a).toFloat()),
                     strokeWidth = 7f,
                     cap = androidx.compose.ui.graphics.StrokeCap.Round,
                 )
             }
-            drawCircle(hub, rMax * 0.34f, Offset(cx, cy),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(6f))
-            drawCircle(accent, rMax * 0.09f, Offset(cx, cy))
+            drawCircle(accent, r * 0.09f, center)
+            drawCircle(Color.White.copy(alpha = 0.9f), r * 0.035f, center)
         }
-        // Progress arc on left reel outer ring (Figma red arc, now
-        // filling with playback progress).
-        drawArc(accent, -90f, 360f * p, false,
-            topLeft = Offset(lx - rMax, cy - rMax),
-            size = androidx.compose.ui.geometry.Size(rMax * 2, rMax * 2),
-            style = androidx.compose.ui.graphics.drawscope.Stroke(10f))
     }
 }
 
