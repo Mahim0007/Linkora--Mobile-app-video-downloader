@@ -39,6 +39,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object OnDevice {
     @Volatile private var ready = false
+    @Volatile private var ffmpegReady = false
     @Volatile private var initError: String? = null
     private val lock = Any()
 
@@ -174,7 +175,7 @@ object OnDevice {
             val encoded = URLEncoder.encode(url, "UTF-8")
             val conn = URL("https://www.youtube.com/oembed?url=$encoded&format=json")
                 .openConnection() as HttpURLConnection
-            conn.connectTimeout = 2500; conn.readTimeout = 2500
+            conn.connectTimeout = 1500; conn.readTimeout = 1500
             conn.setRequestProperty("User-Agent", "Linkora")
             if (conn.responseCode != 200) return null
             val j = JSONObject(conn.inputStream.bufferedReader().readText())
@@ -231,8 +232,15 @@ object OnDevice {
             // Partial payloads are caught at download time instead
             // (ffmpeg error -> resetEngineForNextLaunch).
             val ffmpegDir = File(packages, "ffmpeg")
+            // Cheap emptiness probe (no full tree walk on cold
+            // init): a healthy payload has entries at the top and
+            // files one level down (usr/...).
             val ffmpegEmpty = ffmpegDir.exists() &&
-                ffmpegDir.walkTopDown().none { it.isFile && it.length() > 0L }
+                ffmpegDir.listFiles().orEmpty().none { entry ->
+                    (entry.isFile && entry.length() > 0L) ||
+                        entry.listFiles().orEmpty()
+                            .any { it.isFile && it.length() > 0L }
+                }
             if (!ffmpegDir.exists() || ffmpegEmpty) {
                 ffmpegDir.deleteRecursively()
                 prefs.edit().remove("ffmpegLibVersion").apply()
@@ -262,20 +270,46 @@ object OnDevice {
             "library \"" in lower && "not found" in lower
     }
 
-    /** Lazy, thread-safe init. Call off the main thread. */
+    /**
+     * Lazy, thread-safe init of the yt-dlp/Python engine only.
+     * FFmpeg is deliberately NOT initialised here: resolve/search
+     * never use it, and on first launch its payload unzip was
+     * serialised in front of the first paste (a slow phone paid
+     * both unzips before any options could appear). FFmpeg init
+     * is deferred to [ensureFfmpegInit] at download time, and
+     * pre-warmed in the background after startup. Call off the
+     * main thread.
+     */
     fun ensureInit(context: Context): Boolean {
         if (ready) return true
         synchronized(lock) {
             if (ready) return true
             healExtractedPackages(context.applicationContext)
             return try {
-                FFmpeg.getInstance().init(context.applicationContext)
                 YoutubeDL.getInstance().init(context.applicationContext)
                 ready = true
                 initError = null
                 true
             } catch (e: Throwable) {
                 initError = e.message ?: "engine init failed"
+                false
+            }
+        }
+    }
+
+    /** FFmpeg init, deferred until a download actually needs to
+     *  merge/convert. Safe to call repeatedly. */
+    fun ensureFfmpegInit(context: Context): Boolean {
+        if (ffmpegReady) return true
+        if (!ensureInit(context)) return false
+        synchronized(lock) {
+            if (ffmpegReady) return true
+            return try {
+                FFmpeg.getInstance().init(context.applicationContext)
+                ffmpegReady = true
+                true
+            } catch (e: Throwable) {
+                initError = e.message ?: "ffmpeg init failed"
                 false
             }
         }
@@ -403,7 +437,7 @@ object OnDevice {
                     throw IOException("HTTP ${conn.responseCode} fetching engine")
                 }
                 conn.inputStream.use { input ->
-                    tmp.outputStream().use { input.copyTo(it) }
+                    tmp.outputStream().use { input.copyTo(it, 64 * 1024) }
                 }
                 // Zipapp = shebang line + zip; sanity-check before swap.
                 val head = ByteArray(64)
@@ -414,7 +448,15 @@ object OnDevice {
                 val target = ytdlpFile(context)
                 target.parentFile?.mkdirs()
                 val backup = File(target.parentFile, "yt-dlp.bak")
-                if (target.exists()) target.copyTo(backup, overwrite = true)
+                // Rename, not copy: moving ~3 MB is instant even on
+                // slow storage, and the old inode stays available
+                // for rollback / already-running processes.
+                if (target.exists()) {
+                    backup.delete()
+                    if (!target.renameTo(backup)) {
+                        target.copyTo(backup, overwrite = true)
+                    }
+                }
                 tmp.setExecutable(true, false)
                 if (!tmp.renameTo(target)) {
                     // Same-directory rename should not fail; fall
@@ -424,7 +466,12 @@ object OnDevice {
                 }
                 val after = ytDlpVersion(context)
                 if (after == null || ytDlpTooOld(after)) {
-                    if (backup.exists()) backup.copyTo(target, overwrite = true)
+                    if (backup.exists()) {
+                        target.delete()
+                        if (!backup.renameTo(target)) {
+                            backup.copyTo(target, overwrite = true)
+                        }
+                    }
                     throw IOException("New engine failed verification ($after)")
                 }
                 backup.delete()
@@ -468,8 +515,10 @@ object OnDevice {
     fun ensureEngineFresh(context: Context) {
         if (!ensureInit(context)) return
         val prefs = context.getSharedPreferences("linkora_engine", Context.MODE_PRIVATE)
-        val current = storedEngineVersion(context) ?: ytDlpVersion(context)
-            .also { engineVersion = it }
+        // No stored version = never updated = bundled pre-SABR
+        // engine. Do not pay a Python --version startup (~1-3 s
+        // on a low-end phone) just to confirm that.
+        val current = storedEngineVersion(context)
         val tooOld = ytDlpTooOld(current)
         val appUpdated =
             prefs.getInt("ytdlp_for_app_version", 0) != BuildConfig.VERSION_CODE
@@ -559,12 +608,20 @@ object OnDevice {
     /** Carries yt-dlp's raw stderr so retry logic can classify it. */
     class EngineFailure(val raw: String, message: String) : IOException(message)
 
-    private fun execJson(context: Context, request: YoutubeDLRequest): JSONObject {
+    private fun execJson(
+        context: Context,
+        request: YoutubeDLRequest,
+        processId: String? = null,
+    ): JSONObject {
         if (!ensureInit(context)) {
             throw IOException("Download engine could not start on this phone. ${initError ?: ""}")
         }
         val response = try {
-            YoutubeDL.getInstance().execute(request)
+            if (processId != null) {
+                YoutubeDL.getInstance().execute(request, processId) { _, _, _ -> }
+            } else {
+                YoutubeDL.getInstance().execute(request)
+            }
         } catch (e: Exception) {
             if (isLinkError(e.message)) {
                 resetEngineForNextLaunch(context.applicationContext)
@@ -620,7 +677,19 @@ object OnDevice {
         }
     }
 
-    fun resolve(context: Context, url: String): ResolveResult {
+    /**
+     * [onUsable] fires as soon as a usable format list exists,
+     * even if a richer list is still being hunted in the
+     * background (the returned result then replaces it). This is
+     * what puts download options on screen within ~5 s on a slow
+     * phone instead of after every fallback client has finished.
+     * Called on the resolve (IO) thread.
+     */
+    fun resolve(
+        context: Context,
+        url: String,
+        onUsable: ((ResolveResult) -> Unit)? = null,
+    ): ResolveResult {
         val startedAt = System.currentTimeMillis()
         // Cache BEFORE the engine gate: a repeat paste must be
         // instant even on the first fetch of the day.
@@ -653,7 +722,7 @@ object OnDevice {
             return ResolveResult.Error(
                 ResolveResult.Kind.UNKNOWN, e.message ?: "Engine update failed.")
         }
-        val result = resolveUncached(context, url)
+        val result = resolveUncached(context, url, onUsable)
         if (result !is ResolveResult.Error) {
             synchronized(cache) { cache[cacheKey(url)] = Cached(System.currentTimeMillis(), result) }
         }
@@ -662,7 +731,11 @@ object OnDevice {
         return result
     }
 
-    private fun resolveUncached(context: Context, rawUrl: String): ResolveResult {
+    private fun resolveUncached(
+        context: Context,
+        rawUrl: String,
+        onUsable: ((ResolveResult) -> Unit)? = null,
+    ): ResolveResult {
         val url = normalizeUrl(rawUrl)
         val platform = Platform.fromUrl(url)
         val playlistLike = "list=" in url || "/playlist" in url ||
@@ -677,13 +750,12 @@ object OnDevice {
             // selector rejects; we only need the format list here.
             addOption("--ignore-no-formats-error")
             // Resolve is latency-critical (target: options in
-            // 4-5 s). Per-attempt retries repeat the whole
-            // extraction and multiply that; the client fallback
-            // chain below already retries at a higher level, in
-            // parallel, so keep each attempt lean.
-            addOption("--socket-timeout", "10")
-            addOption("--retries", "2")
-            addOption("--extractor-retries", "1")
+            // 5 s). Internal retries repeat the whole extraction
+            // and multiply that; the client chain below is the
+            // retry, so each attempt stays lean and fails fast.
+            addOption("--socket-timeout", "5")
+            addOption("--retries", "0")
+            addOption("--extractor-retries", "0")
             addOption("--no-write-subs")
             addOption("--no-write-auto-subs")
             addOption("--no-write-comments")
@@ -701,22 +773,49 @@ object OnDevice {
                 addOption("--playlist-end", "50")
             } else addOption("--no-playlist")
         }
-        // Default client first (full format list). On bot-check / 403 /
-        // "unavailable" style failures YouTube often serves another
-        // client fine, so retry those before giving up. Fallback
-        // clients may list fewer formats - still far better than an
-        // error for a video that plainly exists.
-        // (playerClient, forceGeneric). YouTube gets alternate
-        // clients; every other platform gets a fresh-extract retry
-        // (FB/IG/X/Reddit extractors flake on rate-limit/login walls
-        // and signed-URL expiry) and finally the generic extractor.
-        val clients: List<Pair<String?, Boolean>> =
+        // Attempt order is built for a slow phone, options in
+        // ~5 s, all qualities eventually:
+        //  * YouTube: android_vr FIRST - it skips the web client's
+        //    JS/SABR challenge solving (the CPU-heavy part on a
+        //    low-end phone) and returns a usable list fast, so
+        //    options appear immediately via onUsable. The default
+        //    client then enriches in the background with the full
+        //    144p-4K60 list and replaces it; tv is last resort.
+        //  * Other platforms: normal extractor, one fresh retry
+        //    (FB/IG/X/Reddit flake on login walls / expired signed
+        //    URLs), then the generic extractor.
+        // Attempts run SEQUENTIALLY, one Python process at a time:
+        // the old parallel batch (3 yt-dlp processes + unbounded
+        // latch) thrashed 2 GB phones and waited for the slowest
+        // process - that was the 40-50 s fetch. Each attempt also
+        // has a hard timeout and is killed on expiry.
+        // (playerClient, forceGeneric, timeoutMs)
+        val clients: List<Triple<String?, Boolean, Long>> =
             if (platform == Platform.YOUTUBE && !playlistLike) {
-                listOf(null to false, null to false, "android_vr" to false, "tv" to false)
+                // Interactive paste (onUsable set): fast client
+                // first, enrich after. Background queue resolve
+                // (no UI waiting): default first, one rich
+                // extraction and done, as before.
+                if (onUsable != null) listOf(
+                    Triple("android_vr", false, 8_000L),
+                    Triple(null, false, 15_000L),
+                    Triple("tv", false, 8_000L),
+                ) else listOf(
+                    Triple(null, false, 15_000L),
+                    Triple("android_vr", false, 8_000L),
+                    Triple("tv", false, 8_000L),
+                )
             } else if (playlistLike) {
-                listOf(null to false, null to false)
+                listOf(
+                    Triple(null, false, 12_000L),
+                    Triple(null, false, 12_000L),
+                )
             } else {
-                listOf(null to false, null to false, null to true)
+                listOf(
+                    Triple(null, false, 10_000L),
+                    Triple(null, false, 10_000L),
+                    Triple(null, true, 8_000L),
+                )
             }
         var json: JSONObject? = null
         var lastError: IOException? = null
@@ -725,66 +824,119 @@ object OnDevice {
         // is how the sheet ended up showing only "Best quality" for
         // a 4K video. Keep the richest list. The chosen JSON is also
         // the cached info JSON, so download formatIds always match.
-        // YouTube: keep hunting until the list looks rich (>=3
-        // heights = all qualities). Other platforms legitimately
-        // have 1-2 heights (FB sd/hd, an IG reel, a Reddit DASH
-        // ladder) or a single direct-media URL - accept at once.
-        fun enough(candidate: JSONObject): Boolean = when {
-            playlistLike || candidate.has("entries") -> true
-            platform == Platform.YOUTUBE ->
-                videoHeights(candidate).size >= 3
-            else -> videoHeights(candidate).isNotEmpty() ||
+        fun usable(candidate: JSONObject): Boolean =
+            playlistLike || candidate.has("entries") ||
+                videoHeights(candidate).isNotEmpty() ||
                 candidate.optString("url").isNotEmpty() ||
                 (candidate.optJSONArray("formats")?.length() ?: 0) > 0
+        // "Rich enough to stop hunting": YouTube needs a real
+        // ladder reaching at least 1080p (android_vr alone caps
+        // lower, so it never stops the enrich step); other
+        // platforms legitimately have 1-2 heights or one direct
+        // URL, so usable is enough there.
+        fun enough(candidate: JSONObject): Boolean = when {
+            playlistLike || candidate.has("entries") -> true
+            platform == Platform.YOUTUBE -> {
+                val heights = videoHeights(candidate)
+                heights.size >= 3 && (heights.maxOrNull() ?: 0) >= 1080
+            }
+            else -> usable(candidate)
         }
         fun consider(candidate: JSONObject) {
             if (json == null ||
                 videoHeights(candidate).size > videoHeights(json!!).size
             ) json = candidate
         }
-        // First attempt alone: the common case is one extraction
-        // with the full format list, done. Only if it fails or
-        // comes back degraded do the fallback clients run - and
-        // then IN PARALLEL, not serially: serial fallbacks were
-        // 3-4 full extractions back to back (the 10-15 s fetch),
-        // parallel ones cost roughly one extraction of wall time.
-        // Concurrent YoutubeDL.execute is already how parallel
-        // downloads run.
-        val (firstClient, firstGeneric) = clients.first()
-        var firstPermanent = false
-        try {
-            consider(execJson(context, buildRequest(firstClient, firstGeneric)))
-        } catch (e: IOException) {
-            lastError = e
-            // Retry every failure that is not clearly permanent:
-            // platform extractors flake in too many wordings
-            // (login wall, rate-limit, empty page, expired
-            // signature, JSON parse) to whitelist them all.
-            firstPermanent = isPermanentError(e.message)
-        }
-        if (!firstPermanent && (json == null || !enough(json!!)) &&
-            clients.size > 1
-        ) {
-            val rest = clients.drop(1)
-            val latch = CountDownLatch(rest.size)
-            val results = ConcurrentHashMap<Int, JSONObject>()
-            val errors = ConcurrentHashMap<Int, IOException>()
-            rest.forEachIndexed { index, (client, generic) ->
-                Thread {
-                    try {
-                        results[index] =
-                            execJson(context, buildRequest(client, generic))
-                    } catch (e: IOException) {
-                        errors[index] = e
-                    } finally {
-                        latch.countDown()
-                    }
-                }.start()
+        var deliveredUsable = false
+        fun deliverUsable() {
+            // Only single-media results can be shown early;
+            // playlists/entries finish through the normal path.
+            val current = json ?: return
+            if (deliveredUsable || onUsable == null || playlistLike ||
+                current.has("entries")
+            ) return
+            deliveredUsable = true
+            // Cache THIS json first so a download tapped right
+            // away uses formatIds that exist in it; the enrich
+            // step overwrites it with the richer list.
+            putInfo(context, url, current.toString())
+            val callback = onUsable ?: return
+            runCatching {
+                callback(ResolveResult.Ok(parseMedia(url, platform, current)))
             }
-            latch.await()
-            // Richest list wins, same rule as the serial chain.
-            results.values.forEach { consider(it) }
-            if (json == null) {
+        }
+        val resolveStartedAt = System.currentTimeMillis()
+        for ((index, attempt) in clients.withIndex()) {
+            val (client, generic, timeoutMs) = attempt
+            val attemptStartedAt = System.currentTimeMillis()
+            val processId = "linkora-resolve-${System.nanoTime()}"
+            // Run the attempt on its own thread so it can be
+            // timed out and killed; a hung extraction must not
+            // hold the sheet hostage.
+            var attemptJson: JSONObject? = null
+            var attemptError: IOException? = null
+            val latch = CountDownLatch(1)
+            Thread {
+                try {
+                    attemptJson = execJson(
+                        context, buildRequest(client, generic), processId)
+                } catch (e: IOException) {
+                    attemptError = e
+                } finally {
+                    latch.countDown()
+                }
+            }.apply { isDaemon = true }.start()
+            val finished = latch.await(
+                timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (!finished) {
+                runCatching {
+                    YoutubeDL.getInstance().destroyProcessById(processId)
+                }
+                attemptError = IOException(
+                    "Network problem. Check your connection and try again.")
+            }
+            Log.i(
+                "LinkoraEngine",
+                "resolve attempt client=${client ?: "default"} " +
+                    "generic=$generic took " +
+                    "${System.currentTimeMillis() - attemptStartedAt} ms " +
+                    "heights=${attemptJson?.let { videoHeights(it).size } ?: -1} " +
+                    "error=${attemptError?.message?.take(80)}",
+            )
+            if (attemptJson != null) {
+                consider(attemptJson!!)
+                if (enough(json!!)) break
+                // Usable but not rich: show options NOW, keep
+                // hunting richer qualities in the background.
+                if (index < clients.lastIndex) deliverUsable()
+                // The default YouTube client is authoritative for
+                // the full list; once it answered as the enrich
+                // step, stop hunting. (As the first attempt with
+                // a degraded list, keep hunting instead.)
+                if (platform == Platform.YOUTUBE && client == null &&
+                    !playlistLike && index > 0
+                ) break
+                // Background enrich budget: if options are already
+                // on screen and this has dragged on, stop spending
+                // the phone's CPU on it.
+                if (deliveredUsable &&
+                    System.currentTimeMillis() - resolveStartedAt > 20_000
+                ) break
+            } else {
+                lastError = attemptError ?: lastError
+                // Clearly permanent + nothing usable: no later
+                // client will fix a private/removed video. (For
+                // YouTube only trust that from the default client;
+                // android_vr wording can be client-specific.)
+                if (json == null && isPermanentError(attemptError?.message) &&
+                    (platform != Platform.YOUTUBE || client == null)
+                ) break
+                if (deliveredUsable &&
+                    System.currentTimeMillis() - resolveStartedAt > 20_000
+                ) break
+            }
+        }
+        if (json == null) {
                 lastError = errors.values.firstOrNull() ?: lastError
             }
         }
@@ -1033,8 +1185,10 @@ object OnDevice {
             addOption("--ignore-config")
             addOption("--flat-playlist")
             addOption("--no-warnings")
-            addOption("--socket-timeout", "10")
-            addOption("--retries", "1")
+            addOption("--no-check-formats")
+            addOption("--socket-timeout", "5")
+            addOption("--retries", "0")
+            addOption("--extractor-retries", "0")
         }
         val json = execJson(context, request)
         val items = mutableListOf<SearchItem>()
@@ -1089,7 +1243,7 @@ object OnDevice {
         height: Int = 0,
         onProgress: (Float) -> Unit,
     ): File {
-        if (!ensureInit(context)) {
+        if (!ensureFfmpegInit(context)) {
             throw IOException("Download engine could not start on this phone. ${initError ?: ""}")
         }
         dir.mkdirs()
