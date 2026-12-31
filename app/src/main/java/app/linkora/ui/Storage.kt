@@ -58,14 +58,30 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.linkora.data.DownloadItem
 import app.linkora.data.DownloadState
+import app.linkora.download.PublicDownloads
 import app.linkora.theme.LocalLinkoraColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** Actual on-device folder downloads are written to (app-private storage). */
-fun downloadFolderPath(context: Context): String {
+/**
+ * Public folder finished downloads live in: Download/Linkora.
+ * Unlike the app-private folder it is NOT removed on uninstall,
+ * so reinstalling Linkora brings the downloads back into the
+ * Library automatically.
+ */
+@Suppress("DEPRECATION")
+fun downloadFolderPath(context: Context): String =
+    File(
+        Environment.getExternalStoragePublicDirectory(
+            Environment.DIRECTORY_DOWNLOADS,
+        ),
+        "Linkora",
+    ).absolutePath
+
+/** App-private staging folder downloads are written to first. */
+private fun stagingFolderPath(context: Context): String {
     val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
         ?: context.filesDir
     return File(base, "Linkora").absolutePath
@@ -81,7 +97,7 @@ private fun dirSize(file: File?): Long {
  *  files are excluded: they belong to the live queue, never to a
  *  storage cleanup. */
 private fun finishedDownloadFiles(context: Context): List<File> {
-    val dir = File(downloadFolderPath(context))
+    val dir = File(stagingFolderPath(context))
     return dir.listFiles()?.filter {
         it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl")
     } ?: emptyList()
@@ -268,9 +284,9 @@ fun StorageScreen(
     // orphans: still counted, and still deletable from here.
     val dbDownloadsBytes = saved.sumOf { it.totalBytes }
     var folderBytes by remember { mutableStateOf<Long?>(null) }
-    var orphanFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    var orphanFiles by remember { mutableStateOf<List<Pair<String, Long>>>(emptyList()) }
     val downloadsBytes = folderBytes ?: dbDownloadsBytes
-    val orphanBytes = orphanFiles.sumOf { it.length() }
+    val orphanBytes = orphanFiles.sumOf { it.second }
 
     var cacheBytes by remember { mutableStateOf<Long?>(null) }
     var clearingCache by remember { mutableStateOf(false) }
@@ -289,9 +305,21 @@ fun StorageScreen(
     LaunchedEffect(items, cacheRefresh) {
         val known = saved.mapNotNull { it.filePath }.toSet()
         val (bytes, orphans) = withContext(Dispatchers.IO) {
-            val files = finishedDownloadFiles(context)
-            files.sumOf { it.length() } to
-                files.filter { it.absolutePath !in known }
+            // Finished files live in public Download/Linkora;
+            // older ones may still be in the app-private staging
+            // folder. Count both, and treat either kind left
+            // behind by Clear history as an orphan.
+            val staged = finishedDownloadFiles(context)
+            val public = PublicDownloads.listPublic(context)
+            val orphanList =
+                staged.filter { it.absolutePath !in known }
+                    .map { it.absolutePath to it.length() } +
+                    (public ?: emptyList())
+                        .filter { it.location !in known }
+                        .map { it.location to it.sizeBytes }
+            val total = staged.sumOf { it.length() } +
+                (public?.sumOf { it.sizeBytes } ?: dbDownloadsBytes)
+            total to orphanList
         }
         folderBytes = bytes
         orphanFiles = orphans
@@ -382,9 +410,10 @@ fun StorageScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "This is Linkora's private app folder on this phone. " +
-                        "Files appear in the Library and can be shared from " +
-                        "there. Uninstalling Linkora removes this folder. " +
+                    "Downloads are saved in this public folder on the " +
+                        "phone. Uninstalling Linkora does not delete " +
+                        "them - reinstall the app and they come back " +
+                        "into the Library automatically. " +
                         "Tap to copy the path.",
                     color = c.mutedInk, fontSize = 12.5.sp, lineHeight = 18.sp,
                 )
@@ -460,7 +489,7 @@ fun StorageScreen(
                 Text(
                     "$historyCount history entries (including favorites) will " +
                         "be removed from the Library. The downloaded files " +
-                        "themselves stay in Linkora's folder on this phone — " +
+                        "themselves stay in Download/Linkora on this phone — " +
                         "they just won't be listed in the app. Downloads still " +
                         "in progress are not affected."
                 )
@@ -506,7 +535,7 @@ fun StorageScreen(
                     onDeleteAllDownloads()
                     scope.launch {
                         withContext(Dispatchers.IO) {
-                            orphans.forEach { runCatching { it.delete() } }
+                            orphans.forEach { PublicDownloads.delete(context, it.first) }
                         }
                         message = "All downloads deleted."
                         cacheRefresh++
