@@ -556,14 +556,14 @@ private fun LinkoraRoot(
                         // Metadata only — downloaded files stay on disk.
                         // Stop background playback too: the playing
                         // track is leaving the library.
-                        app.linkora.player.AudioController.onItemsDeleted(
+                        AudioController.onItemsDeleted(
                             context, items.map { it.id })
                         app.db.clearHistory()
                         app.engine.refresh()
                     },
                     onDeleteAllDownloads = {
                         // Files + history for saved items, one refresh at the end.
-                        app.linkora.player.AudioController.onItemsDeleted(
+                        AudioController.onItemsDeleted(
                             context, doneItems.map { it.id })
                         doneItems.forEach { item ->
                             PublicDownloads.delete(context, item.filePath)
