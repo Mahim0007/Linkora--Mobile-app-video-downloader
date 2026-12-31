@@ -487,7 +487,7 @@ fun BottomNav(current: Tab, onSelect: (Tab) -> Unit) {
                 label = "navPill",
             )
             Box(
-                Modifier.offset(x = pillOffset)
+                Modifier.offset(x = pillOffset.coerceIn(0.dp, tabWidth * (Tab.entries.size - 1)))
                     .width(tabWidth).height(52.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(c.raised),
@@ -531,7 +531,7 @@ fun BottomNav(current: Tab, onSelect: (Tab) -> Unit) {
                             modifier = Modifier.size(24.dp).scale(iconScale),
                         )
                         Text(
-                            tab.label, fontSize = 12.sp,
+                            tab.label, fontSize = 12.sp, maxLines = 1,
                             color = labelColor,
                             fontWeight = if (selected) FontWeight.Bold
                                 else FontWeight.Medium,
