@@ -12,6 +12,16 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
+    <!-- Same UI on every Android phone/tablet: all screen sizes
+         and densities are supported, layout adapts in Compose. -->
+    <supports-screens
+        android:smallScreens="true"
+        android:normalScreens="true"
+        android:largeScreens="true"
+        android:xlargeScreens="true"
+        android:anyDensity="true"
+        android:resizeable="true" />
+
     <application
         android:name=".LinkoraApp"
         android:extractNativeLibs="true"
