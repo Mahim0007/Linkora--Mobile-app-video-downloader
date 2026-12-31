@@ -548,8 +548,19 @@ object OnDevice {
         var lastError: IOException? = null
         for (client in clients) {
             try {
-                json = execJson(context, buildRequest(client))
-                break
+                val candidate = execJson(context, buildRequest(client))
+                // A client can "succeed" yet return a degraded format
+                // list (SABR: storyboards/audio only, or a single
+                // height) - that is how the sheet ended up showing
+                // only "Best quality" for a 4K video. Keep the
+                // richest list: if this one has <3 video heights and
+                // another client remains, try it too. The chosen
+                // JSON is also the cached info JSON, so download
+                // formatIds always match it.
+                if (json == null ||
+                    videoHeights(candidate).size > videoHeights(json!!).size
+                ) json = candidate
+                if (playlistLike || videoHeights(json!!).size >= 3) break
             } catch (e: IOException) {
                 lastError = e
                 val raw = (e as? EngineFailure)?.raw?.lowercase().orEmpty()
@@ -604,6 +615,20 @@ object OnDevice {
         return ResolveResult.Ok(parseMedia(url, platform, json))
     }
 
+    /** Distinct effective video heights in a resolve JSON. */
+    private fun videoHeights(json: JSONObject): Set<Int> {
+        val raw = json.optJSONArray("formats") ?: return emptySet()
+        val heights = mutableSetOf<Int>()
+        for (i in 0 until raw.length()) {
+            val f = raw.optJSONObject(i) ?: continue
+            if (f.optString("vcodec", "") == "none") continue
+            val h = f.optInt("height", 0); val w = f.optInt("width", 0)
+            val eff = if (h > 0 && w > 0) minOf(h, w) else h
+            if (eff > 0) heights += eff
+        }
+        return heights
+    }
+
     private fun thumbOf(json: JSONObject): String? {
         json.optString("thumbnail").ifBlank { null }?.let { return it }
         val thumbs = json.optJSONArray("thumbnails") ?: return null
@@ -630,74 +655,120 @@ object OnDevice {
             val f = raw.optJSONObject(i) ?: continue
             val id = f.optString("format_id")
             if (id.isEmpty()) continue
+            // Effective height: portrait video (Shorts/Reels) is
+            // 1080x1920 but everyone calls it 1080p, not 1920p/4K.
+            val h = f.optInt("height", 0); val w = f.optInt("width", 0)
+            val height = if (h > 0 && w > 0) minOf(h, w) else h
+            // Missing filesize is common (DASH): estimate from the
+            // total bitrate so every row shows a size, not "-".
+            val tbr = f.optDouble("tbr", 0.0)
+                .takeIf { it > 0 } ?: f.optDouble("vbr", 0.0)
             val size = f.optLong("filesize", 0).takeIf { it > 0 }
-                ?: f.optLong("filesize_approx", 0)
+                ?: f.optLong("filesize_approx", 0).takeIf { it > 0 }
+                ?: if (tbr > 0 && duration > 0) (tbr * 1000 / 8 * duration).toLong()
+                   else 0L
             raws += Raw(
                 id = id,
                 ext = f.optString("ext", "mp4"),
-                height = f.optInt("height", 0),
+                height = height,
                 fps = f.optDouble("fps", 0.0),
-                vcodec = f.optString("vcodec", "none"),
-                acodec = f.optString("acodec", "none"),
+                // Absent vcodec field != "none": some extractors omit
+                // it on real video formats; only an explicit "none"
+                // means audio-only/storyboard.
+                vcodec = f.optString("vcodec", ""),
+                acodec = f.optString("acodec", ""),
                 size = size,
                 abr = f.optDouble("abr", 0.0),
             )
         }
-        val bestAudioSize = raws.filter { it.vcodec == "none" && it.acodec != "none" }
-            .maxOfOrNull { it.size } ?: 0L
+        val audioRaws = raws.filter { it.vcodec == "none" && it.acodec != "none" }
+        val bestAudioSize = audioRaws.maxOfOrNull { it.size }?.takeIf { it > 0 }
+            ?: audioRaws.maxOfOrNull { it.abr }
+                ?.takeIf { it > 0 && duration > 0 }
+                ?.let { (it * 1000 / 8 * duration).toLong() }
+            ?: if (duration > 0) duration * 128_000 / 8 else 0L
 
-        // One video option per height: prefer mp4/avc for phone playback.
-        val byHeight = raws.filter { it.vcodec != "none" && it.height > 0 }
-            .groupBy { it.height }
-        val heights = byHeight.keys.sortedDescending()
-        for (height in heights) {
-            val candidates = byHeight[height].orEmpty()
+        // EVERY quality the source offers, 144p..2160p (4K), with
+        // high-fps as its own row: a 1080p60 video lists both
+        // "1080p · 60fps" and "1080p", 4K60 lists "2160p · 60fps".
+        // Per (height, fps-bucket) prefer mp4/avc for phone playback.
+        val byHeightFps = raws.filter { it.vcodec != "none" && it.height > 0 }
+            .groupBy { it.height to (it.fps >= 50) }
+        val heights = byHeightFps.keys.map { it.first }.distinct().sortedDescending()
+        // One recommended row: 1080p (60fps variant when present),
+        // else the best available below that.
+        val recommendedKey = when {
+            (1080 to true) in byHeightFps -> 1080 to true
+            (1080 to false) in byHeightFps -> 1080 to false
+            else -> byHeightFps.keys
+                .filter { it.first < 1080 }
+                .maxWithOrNull(compareBy({ it.first }, { it.second }))
+                ?: byHeightFps.keys.minWithOrNull(
+                    compareBy({ it.first }, { !it.second }))
+        }
+        val sortedKeys = byHeightFps.keys.sortedWith(
+            compareByDescending<Pair<Int, Boolean>> { it.first }
+                .thenByDescending { it.second })
+        for (key in sortedKeys) {
+            val (height, highFps) = key
+            val candidates = byHeightFps[key].orEmpty()
             val pick = candidates.maxWithOrNull(
                 compareBy<Raw> { if (it.ext == "mp4") 1 else 0 }
                     .thenBy { if (it.vcodec.startsWith("avc")) 1 else 0 }
                     .thenBy { it.fps }
                     .thenBy { it.size }
             ) ?: continue
-            val needsAudio = pick.acodec == "none"
+            val needsAudio = pick.acodec == "none" || pick.acodec.isEmpty()
             val total = pick.size + if (needsAudio) bestAudioSize else 0
-            val label = when {
+            val name = when {
                 height >= 2160 -> "4K Ultra HD"
                 height >= 1440 -> "2K QHD"
                 height >= 1080 -> "Full HD"
-                height >= 720 -> "Standard HD"
+                height >= 720 -> "HD"
                 height >= 480 -> "SD"
+                height >= 360 -> "Low"
                 else -> "Data saver"
             }
+            val fpsLabel = if (pick.fps >= 50) "${pick.fps.toInt()}fps" else null
             formats += FormatOption(
                 formatId = pick.id,
                 kind = MediaKind.VIDEO,
-                label = label,
+                label = "${height}p" + (fpsLabel?.let { " $it" } ?: "") + " \u00b7 $name",
                 detail = buildString {
                     append("${height}p")
-                    if (pick.fps >= 50) append(" · ${pick.fps.toInt()}fps")
-                    if (height == 1080 || (height < 1080 && heights.firstOrNull() == height)) {
-                        append(" · Recommended")
-                    }
+                    if (fpsLabel != null) append(" \u00b7 $fpsLabel")
+                    append(" \u00b7 MP4")
+                    if (key == recommendedKey) append(" \u00b7 Recommended")
+                    if (height == 720 && !highFps) append(" \u00b7 Fast save")
                 },
                 sizeBytes = total,
                 ext = "mp4",
-                recommended = height == 1080 || (height < 1080 && heights.firstOrNull() == height),
+                recommended = key == recommendedKey,
             )
         }
         if (formats.none { it.kind == MediaKind.VIDEO }) {
-            // Single-format sources (many FB/IG/X/Reddit posts).
+            // Single-format sources (many FB/IG/X/Reddit posts) whose
+            // extractor reports no height at all.
             formats += FormatOption(
                 formatId = "best", kind = MediaKind.VIDEO, label = "Best quality",
-                detail = "Original · Recommended", sizeBytes = 0, ext = "mp4",
+                detail = "Original \u00b7 Recommended", sizeBytes = 0, ext = "mp4",
                 recommended = true,
             )
         }
-        // Audio: MP3 extraction via FFmpeg at fixed bitrates (SnapTube-style).
-        fun mp3Size(kbps: Int) = if (duration > 0) duration * kbps * 1000 / 8 else 0L
-        formats += FormatOption("mp3-320", MediaKind.AUDIO, "MP3 · 320 kbps",
-            "Studio audio · Recommended", mp3Size(320), "mp3", recommended = true)
-        formats += FormatOption("mp3-128", MediaKind.AUDIO, "MP3 · 128 kbps",
-            "Small file", mp3Size(128), "mp3")
+        // Audio: every format - MP3 extraction via FFmpeg at fixed
+        // bitrates (SnapTube-style) plus original M4A (AAC, no
+        // re-encode loss). Sizes estimated from duration.
+        fun audioSize(kbps: Int) = if (duration > 0) duration * kbps * 1000L / 8 else 0L
+        formats += FormatOption("mp3-320", MediaKind.AUDIO, "MP3 \u00b7 320 kbps",
+            "Studio audio \u00b7 Recommended", audioSize(320), "mp3", recommended = true)
+        formats += FormatOption("mp3-192", MediaKind.AUDIO, "MP3 \u00b7 192 kbps",
+            "High quality", audioSize(192), "mp3")
+        formats += FormatOption("mp3-128", MediaKind.AUDIO, "MP3 \u00b7 128 kbps",
+            "Small file", audioSize(128), "mp3")
+        formats += FormatOption("mp3-64", MediaKind.AUDIO, "MP3 \u00b7 64 kbps",
+            "Tiny file \u00b7 Data saver", audioSize(64), "mp3")
+        formats += FormatOption("m4a", MediaKind.AUDIO, "M4A \u00b7 Original",
+            "Apple native \u00b7 AAC", bestAudioSize, "m4a")
 
         return ResolvedMedia(
             url = url,
@@ -850,11 +921,19 @@ object OnDevice {
                 addOption("--retry-sleep", "2")
                 addOption("-o", File(dir, "$baseName.%(ext)s").absolutePath)
                 if (kind == MediaKind.AUDIO) {
-                    val kbps = if (formatId == "mp3-128") "128" else "320"
-                    addOption("-f", "bestaudio/best")
+                    addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
                     addOption("--extract-audio")
-                    addOption("--audio-format", "mp3")
-                    addOption("--audio-quality", "${kbps}K")
+                    if (formatId == "m4a") {
+                        // Original AAC track, best quality, no MP3
+                        // re-encode.
+                        addOption("--audio-format", "m4a")
+                        addOption("--audio-quality", "0")
+                    } else {
+                        val kbps = formatId.removePrefix("mp3-")
+                            .toIntOrNull()?.takeIf { it in 32..320 } ?: 320
+                        addOption("--audio-format", "mp3")
+                        addOption("--audio-quality", "${kbps}K")
+                    }
                 } else {
                     val selector = when {
                         formatId.isEmpty() || formatId == "best" ->
