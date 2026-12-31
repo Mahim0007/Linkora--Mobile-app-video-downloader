@@ -12,8 +12,8 @@ android {
         applicationId = "app.linkora"
         minSdk = 24
         targetSdk = 35
-        versionCode = 19
-        versionName = "1.3.3"
+        versionCode = 20
+        versionName = "1.3.4"
         // Only ship the ABIs real phones use -> smaller APK
         ndk {
             // Emulator CI passes -PtestAbi=x86_64 so the release APK can
@@ -59,6 +59,10 @@ android {
         // youtubedl-android ships native python/ffmpeg binaries that
         // must be extracted to disk to execute.
         jniLibs.useLegacyPackaging = true
+        // Never strip/rename the engine payloads: libpython.zip.so and
+        // libffmpeg.zip.so are zip archives disguised as .so files and
+        // are unzipped at runtime; libpython.so/libffmpeg.so are the
+        // executables. No jniLibs excludes/pickFirsts may touch them.
         resources.excludes += setOf(
             "/META-INF/{AL2.0,LGPL2.1}",
             "META-INF/DEPENDENCIES",
