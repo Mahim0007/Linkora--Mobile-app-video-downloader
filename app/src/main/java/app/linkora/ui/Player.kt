@@ -117,10 +117,10 @@ fun PlayerScreen(
     queue: List<DownloadItem>,
     onBack: () -> Unit,
     onShare: (DownloadItem) -> Unit,
-    onOpenWith: (DownloadItem) -> Unit = {},
+    onOpenWith: (DownloadItem) -> Unit,
     onNext: (DownloadItem) -> Unit,
-    onExtractAudio: (DownloadItem) -> Unit = {},
-    onFullscreenChanged: (Boolean) -> Unit = {},
+    onExtractAudio: (DownloadItem) -> Unit,
+    onFullscreenChanged: (Boolean) -> Unit,
 ) {
     val c = LocalLinkoraColors.current
     if (item == null || item.filePath == null || !File(item.filePath).exists()) {
@@ -131,11 +131,28 @@ fun PlayerScreen(
         ) {
             Icon(Icons.Filled.MusicNote, null, tint = c.mutedInk, modifier = Modifier.size(52.dp))
             Spacer(Modifier.height(16.dp))
-            Text("Nothing playing yet", color = c.ink, fontWeight = FontWeight.Bold,
-                fontSize = 19.sp)
+            Text(
+                if (item == null) "Nothing playing yet" else "File not found",
+                color = c.ink, fontWeight = FontWeight.Bold, fontSize = 19.sp,
+            )
             Spacer(Modifier.height(8.dp))
-            Text("Download a video or song, then tap it in Library to play offline.",
-                color = c.secondaryInk, fontSize = 14.sp)
+            Text(
+                if (item == null)
+                    "Download a video or song, then tap it in Library to play offline."
+                else "This download's file is missing from the phone. " +
+                    "Pick another item in Library.",
+                color = c.secondaryInk, fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(20.dp))
+            Box(
+                Modifier.clip(RoundedCornerShape(14.dp)).background(c.accent)
+                    .clickable { onBack() }
+                    .padding(horizontal = 22.dp, vertical = 13.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Back to Library", color = c.onAccent,
+                    fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            }
         }
         return
     }
@@ -153,10 +170,10 @@ private fun AudioPlayerHost(
     queue: List<DownloadItem>,
     onBack: () -> Unit,
     onShare: (DownloadItem) -> Unit,
-    onOpenWith: (DownloadItem) -> Unit = {},
+    onOpenWith: (DownloadItem) -> Unit,
     onNext: (DownloadItem) -> Unit,
-    onExtractAudio: (DownloadItem) -> Unit = {},
-    onFullscreenChanged: (Boolean) -> Unit = {},
+    onExtractAudio: (DownloadItem) -> Unit,
+    onFullscreenChanged: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     var controller by remember { mutableStateOf<MediaController?>(null) }
@@ -228,10 +245,10 @@ private fun VideoPlayerHost(
     queue: List<DownloadItem>,
     onBack: () -> Unit,
     onShare: (DownloadItem) -> Unit,
-    onOpenWith: (DownloadItem) -> Unit = {},
+    onOpenWith: (DownloadItem) -> Unit,
     onNext: (DownloadItem) -> Unit,
-    onExtractAudio: (DownloadItem) -> Unit = {},
-    onFullscreenChanged: (Boolean) -> Unit = {},
+    onExtractAudio: (DownloadItem) -> Unit,
+    onFullscreenChanged: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val player = remember(item.id) {
@@ -274,10 +291,10 @@ private fun PlayerContent(
     player: Player?,
     onBack: () -> Unit,
     onShare: (DownloadItem) -> Unit,
-    onOpenWith: (DownloadItem) -> Unit = {},
+    onOpenWith: (DownloadItem) -> Unit,
     onNext: (DownloadItem) -> Unit,
-    onExtractAudio: (DownloadItem) -> Unit = {},
-    onFullscreenChanged: (Boolean) -> Unit = {},
+    onExtractAudio: (DownloadItem) -> Unit,
+    onFullscreenChanged: (Boolean) -> Unit,
 ) {
     val c = LocalLinkoraColors.current
     val context = LocalContext.current
@@ -290,7 +307,7 @@ private fun PlayerContent(
     var repeatMode by remember {
         mutableStateOf(Prefs(context).repeatMode)
     }
-    var soundOn by remember { mutableStateOf(true) }
+    var soundOn by remember(item.id) { mutableStateOf(true) }
     var fullscreen by remember { mutableStateOf(false) }
     var showFsControls by remember { mutableStateOf(true) }
     // Double-tap seek feedback (YouTube style): side + accumulated
@@ -323,7 +340,15 @@ private fun PlayerContent(
         }
     }
     val scope = rememberCoroutineScope()
-    val repeatNow by rememberUpdatedState(repeatMode)
+    // Audio controller connects async; tapping play before it is
+    // ready used to be a silent no-op.
+    val togglePlay: () -> Unit = {
+        val p = player
+        if (p == null) {
+            Toast.makeText(context, "Connecting player\u2026",
+                Toast.LENGTH_SHORT).show()
+        } else if (playing) p.pause() else p.play()
+    }
     val itemNow by rememberUpdatedState(item)
     val queueNow by rememberUpdatedState(queue)
 
@@ -331,7 +356,10 @@ private fun PlayerContent(
     // (a fresh ExoPlayer per video; the shared controller for audio).
     LaunchedEffect(player) {
         player?.setPlaybackSpeed(speed)
-        player?.repeatMode = when (repeatMode) {
+        player?.volume = if (soundOn) 1f else 0f
+        player?.repeatMode = if (item.kind != MediaKind.AUDIO) {
+            Player.REPEAT_MODE_OFF
+        } else when (repeatMode) {
             1 -> Player.REPEAT_MODE_ALL
             2 -> Player.REPEAT_MODE_ONE
             else -> Player.REPEAT_MODE_OFF
@@ -352,7 +380,9 @@ private fun PlayerContent(
                 }
                 // Video only: audio auto-advances inside the service
                 // queue and reports through onMediaItemTransition.
-                if (state == Player.STATE_ENDED && repeatNow == 0 &&
+                // Repeat is audio-only, so a finished video always
+                // advances regardless of the persisted audio mode.
+                if (state == Player.STATE_ENDED &&
                     itemNow.kind == MediaKind.VIDEO
                 ) {
                     val idx = queueNow.indexOfFirst { it.id == itemNow.id }
@@ -394,13 +424,14 @@ private fun PlayerContent(
     // safe-area padding - otherwise the Scaffold bar stays visible
     // under the video and it is not true fullscreen.
     LaunchedEffect(fullscreen, item.kind) {
+        if (item.kind != MediaKind.VIDEO && fullscreen) fullscreen = false
         onFullscreenChanged(fullscreen && item.kind == MediaKind.VIDEO)
     }
     DisposableEffect(Unit) {
         onDispose { onFullscreenChanged(false) }
     }
-    DisposableEffect(fullscreen) {
-        if (fullscreen && activity != null) {
+    DisposableEffect(fullscreen, item.kind) {
+        if (fullscreen && item.kind == MediaKind.VIDEO && activity != null) {
             activity.requestedOrientation =
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             // Edge-to-edge into the cutout area + immersive bars.
@@ -437,7 +468,9 @@ private fun PlayerContent(
         }
     }
     // Back exits fullscreen first instead of leaving the player.
-    BackHandler(enabled = fullscreen) { fullscreen = false }
+    BackHandler(enabled = fullscreen && item.kind == MediaKind.VIDEO) {
+        fullscreen = false
+    }
     // Auto-hide fullscreen controls after a few seconds.
     LaunchedEffect(fullscreen, showFsControls, playing) {
         if (fullscreen && showFsControls && playing) {
@@ -447,17 +480,7 @@ private fun PlayerContent(
     }
 
     if (fullscreen && item.kind == MediaKind.VIDEO) {
-        Box(
-            Modifier.fillMaxSize().background(Color.Black)
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = { showFsControls = !showFsControlsNow },
-                        onDoubleTap = { offset ->
-                            doubleTapSeekNow(offset.x > size.width / 2f)
-                        },
-                    )
-                },
-        ) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
@@ -473,6 +496,18 @@ private fun PlayerContent(
                 update = { it.player = player },
                 onRelease = { it.player = null },
                 modifier = Modifier.fillMaxSize(),
+            )
+            // Transparent tap layer above PlayerView, which can
+            // otherwise swallow taps meant for controls/seek.
+            Box(
+                Modifier.fillMaxSize().pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = { showFsControls = !showFsControlsNow },
+                        onDoubleTap = { offset ->
+                            doubleTapSeekNow(offset.x > size.width / 2f)
+                        },
+                    )
+                },
             )
             seekHintForward?.let { forward ->
                 SeekHint(forward, seekHintSeconds,
@@ -547,7 +582,7 @@ private fun PlayerContent(
                         Text("+10", color = Color.White, fontWeight = FontWeight.Bold,
                             modifier = Modifier.clickable {
                                 val t = (position + 10_000L)
-                                    .coerceAtMost(maxOf(duration, 0L))
+                                    .coerceAtMost(maxOf(duration, position))
                                 player?.seekTo(t); position = t
                             }.padding(horizontal = 10.dp, vertical = 6.dp))
                         Icon(Icons.Filled.FullscreenExit, "Exit fullscreen",
@@ -588,18 +623,7 @@ private fun PlayerContent(
         if (item.kind == MediaKind.VIDEO) {
           Box(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(20.dp)).background(Color.Black)
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = {
-                            if (playingNow) playerNow?.pause()
-                            else playerNow?.play()
-                        },
-                        onDoubleTap = { offset ->
-                            doubleTapSeekNow(offset.x > size.width / 2f)
-                        },
-                    )
-                },
+                .clip(RoundedCornerShape(20.dp)).background(Color.Black),
           ) {
             AndroidView(
                 factory = { ctx ->
@@ -616,6 +640,20 @@ private fun PlayerContent(
                 onRelease = { it.player = null },
                 modifier = Modifier.fillMaxSize(),
             )
+            // Transparent tap layer above PlayerView (see fullscreen).
+            Box(
+                Modifier.fillMaxSize().pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = {
+                            if (playingNow) playerNow?.pause()
+                            else playerNow?.play()
+                        },
+                        onDoubleTap = { offset ->
+                            doubleTapSeekNow(offset.x > size.width / 2f)
+                        },
+                    )
+                },
+            )
             seekHintForward?.let { forward ->
                 SeekHint(forward, seekHintSeconds,
                     Modifier.align(
@@ -628,7 +666,8 @@ private fun PlayerContent(
             Box(
                 Modifier.fillMaxWidth().aspectRatio(1.15f)
                     .clip(RoundedCornerShape(26.dp)).background(c.surface)
-                    .border(1.dp, c.border, RoundedCornerShape(26.dp)),
+                    .border(1.dp, c.border, RoundedCornerShape(26.dp))
+                    .clickable { togglePlay() },
                 contentAlignment = Alignment.Center,
             ) {
                 CassetteReels(
@@ -673,6 +712,13 @@ private fun PlayerContent(
             Waveform(
                 progress = if (duration > 0) position.toFloat() / duration else 0f,
                 seed = item.id,
+                onSeek = { frac ->
+                    if (duration > 0) {
+                        val target = (frac * duration).toLong()
+                        player?.seekTo(target)
+                        position = target
+                    }
+                },
             )
             Spacer(Modifier.height(6.dp))
         }
@@ -700,7 +746,7 @@ private fun PlayerContent(
         }
         Spacer(Modifier.height(14.dp))
         val seekBy: (Long) -> Unit = { deltaMs ->
-            val target = (position + deltaMs).coerceIn(0L, maxOf(duration, 0L))
+            val target = (position + deltaMs).coerceIn(0L, maxOf(duration, position))
             player?.seekTo(target)
             position = target
         }
@@ -783,12 +829,15 @@ private fun PlayerContent(
                             player?.hasPreviousMediaItem() == true ->
                             player?.seekToPreviousMediaItem()
                         idx > 0 -> onNext(queue[idx - 1])
-                        else -> player?.seekTo(0)
+                        player != null -> player?.seekTo(0)
+                        else -> Toast.makeText(
+                            context, "Start of queue", Toast.LENGTH_SHORT,
+                        ).show()
                     }
                 })
             Box(
                 Modifier.size(76.dp).clip(CircleShape).background(c.ink)
-                    .clickable { if (playing) player?.pause() else player?.play() },
+                    .clickable { togglePlay() },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -800,12 +849,17 @@ private fun PlayerContent(
             Icon(Icons.Filled.SkipNext, "Next", tint = c.ink,
                 modifier = Modifier.size(34.dp).clickable {
                     val idx = queue.indexOfFirst { it.id == item.id }
+                    val next = queue.getOrNull(idx + 1)
                     if (item.kind == MediaKind.AUDIO &&
                         player?.hasNextMediaItem() == true
                     ) {
                         player?.seekToNextMediaItem()
+                    } else if (next != null) {
+                        onNext(next)
                     } else {
-                        queue.getOrNull(idx + 1)?.let(onNext)
+                        Toast.makeText(
+                            context, "End of queue", Toast.LENGTH_SHORT,
+                        ).show()
                     }
                 })
             if (item.kind == MediaKind.AUDIO) {
@@ -1101,9 +1155,16 @@ private fun saveCopyToDevice(context: Context, item: DownloadItem): Boolean {
         }
     }
     val resolver = context.contentResolver
-    val uri = resolver.insert(collection, values) ?: return false
+    val uri = try {
+        resolver.insert(collection, values)
+    } catch (e: Exception) {
+        null
+    } ?: return false
     return try {
-        val out = resolver.openOutputStream(uri) ?: return false
+        val out = resolver.openOutputStream(uri) ?: run {
+            runCatching { resolver.delete(uri, null, null) }
+            return false
+        }
         out.use { o -> src.inputStream().use { it.copyTo(o) } }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             values.clear()
@@ -1118,10 +1179,21 @@ private fun saveCopyToDevice(context: Context, item: DownloadItem): Boolean {
 }
 
 @Composable
-private fun Waveform(progress: Float, seed: Long) {
+private fun Waveform(progress: Float, seed: Long, onSeek: (Float) -> Unit) {
     val c = LocalLinkoraColors.current
     val accent = c.accent; val dim = c.subtle
-    Canvas(Modifier.fillMaxWidth().height(56.dp)) {
+    // pointerInput(Unit) keeps its first lambda; route through an
+    // updated-state holder so duration/player are never stale.
+    val onSeekNow by rememberUpdatedState(onSeek)
+    Canvas(
+        Modifier.fillMaxWidth().height(56.dp).pointerInput(Unit) {
+            detectTapGestures { offset ->
+                if (size.width > 0) {
+                    onSeekNow((offset.x / size.width).coerceIn(0f, 1f))
+                }
+            }
+        },
+    ) {
         val bars = 56
         val gap = size.width / bars
         for (i in 0 until bars) {
