@@ -324,6 +324,15 @@ fun DownloadRow(
                 color = c.secondaryInk, fontSize = 12.5.sp, fontFamily = MonoFont,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+            if (item.state == app.linkora.data.DownloadState.FAILED &&
+                !item.error.isNullOrBlank()
+            ) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    item.error, color = c.accent, fontSize = 12.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         trailing()
     }
