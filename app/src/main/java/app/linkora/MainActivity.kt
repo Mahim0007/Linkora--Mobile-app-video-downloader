@@ -474,7 +474,10 @@ private fun LinkoraRoot(
                 onOpenInfo = { page ->
                     infoPage = page; infoReturn = Screen.PROFILE; screen = Screen.INFO
                 },
-                avatarSeed = app.prefs.avatarSeed,
+                // Account avatar when signed in; as guest, the
+                // phone-tied avatar (same after reinstall).
+                avatarSeed = app.prefs.avatarSeed ?: email
+                    ?: app.prefs.guestAvatarSeed,
                 emailVerified = app.prefs.emailVerified,
                 onRefreshMe = { app.api.fetchMe() },
                 onResendVerification = { onDevToken ->
@@ -539,7 +542,11 @@ private fun LinkoraRoot(
                             recent = doneItems,
                             onOpenLibrary = { tab = Tab.LIBRARY },
                             onOpenProfile = { screen = Screen.PROFILE },
-                            avatarSeed = app.prefs.avatarSeed ?: email,
+                            // Signed in: account avatar. Guest:
+                            // phone-tied avatar from the first
+                            // entry, identical after reinstall.
+                            avatarSeed = app.prefs.avatarSeed ?: email
+                                ?: app.prefs.guestAvatarSeed,
                             onToggleTheme = {
                                 themeMode = if (themeMode == ThemeMode.DARK)
                                     ThemeMode.LIGHT else ThemeMode.DARK
