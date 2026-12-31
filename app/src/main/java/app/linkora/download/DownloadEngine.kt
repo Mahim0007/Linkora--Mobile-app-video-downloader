@@ -81,6 +81,10 @@ class DownloadEngine(
 
     fun refresh() {
         _items.value = db.all()
+        // Every history change (download, favorite, rename, delete,
+        // clear) refreshes the reinstall backup, debounced + only
+        // when content actually changed (see data/Backup.kt).
+        app.linkora.data.Backup.request(context, prefs, db)
     }
 
     /** Restore queue after process death; DOWNLOADING items go back to QUEUED. */
@@ -95,6 +99,32 @@ class DownloadEngine(
         db.resumable()
             .filter { it.state != DownloadState.PAUSED }
             .forEach { launch(it.id) }
+        // Reinstall restore + migration, off the main thread:
+        // 1) downloads from older versions still in the app-private
+        //    folder move to public Download/Linkora, so they
+        //    survive an uninstall;
+        // 2) on the first launch after a reinstall, files already
+        //    in Download/Linkora are imported back into history.
+        scope.launch {
+            runCatching {
+                PublicDownloads.migrateExisting(context, db)
+                if (!prefs.restoreScanDone) {
+                    // A download running right now publishes into
+                    // the same folder; scanning mid-transfer could
+                    // import it twice, so wait for a quiet launch.
+                    val busy = db.all().any {
+                        it.state == DownloadState.DOWNLOADING ||
+                            it.state == DownloadState.QUEUED
+                    }
+                    if (!busy &&
+                        PublicDownloads.scanAndImport(context, db) >= 0
+                    ) {
+                        prefs.restoreScanDone = true
+                    }
+                }
+            }
+            refresh()
+        }
     }
 
     fun enqueue(media: ResolvedMedia, format: FormatOption): Long {
@@ -210,7 +240,9 @@ class DownloadEngine(
         // and leaving .part behind would orphan storage.
         deletePartials(fresh)
         if (deleteFile) {
-            fresh.filePath?.let { runCatching { File(it).delete() } }
+            // Works for public Download/Linkora files (content://)
+            // and legacy app-private paths alike.
+            PublicDownloads.delete(context, fresh.filePath)
         }
         db.delete(fresh.id)
         refresh()
@@ -462,7 +494,18 @@ class DownloadEngine(
         if (!part.renameTo(dest)) {
             part.copyTo(dest, overwrite = true); part.delete()
         }
-        db.updateFile(item.id, dest.absolutePath, size)
+        // Publish into public Download/Linkora so the file survives
+        // an uninstall and comes back on reinstall. The staged
+        // app-private copy is removed once the public one exists;
+        // if publishing is impossible (old Android, no permission)
+        // the download simply stays in the app folder as before.
+        val location = PublicDownloads.publish(context, dest, item)
+        if (location != null) {
+            runCatching { dest.delete() }
+            db.updateFile(item.id, location, size)
+        } else {
+            db.updateFile(item.id, dest.absolutePath, size)
+        }
         _speeds.update { it - item.id }
         refresh()
         if (prefs.notifyComplete) {
