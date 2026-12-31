@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -202,6 +204,7 @@ private fun VisualIcon(icon: ImageVector) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PasteLinkVisual() {
     val c = LocalLinkoraColors.current
@@ -223,17 +226,18 @@ private fun PasteLinkVisual() {
                 modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Platform.supported.take(2).forEach { PlatformBadge(it, compact = true) }
+        // FlowRow wraps badges on narrow phones instead of
+        // clipping them at the card edge.
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Platform.supported.forEach { PlatformBadge(it, compact = true) }
             Text(
                 "5 platforms", color = c.mutedInk, fontSize = 12.5.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(top = 6.dp),
             )
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Platform.supported.drop(2).forEach { PlatformBadge(it, compact = true) }
         }
     }
 }
