@@ -2,6 +2,7 @@ package app.linkora
 
 import android.app.Application
 import app.linkora.crash.CrashReporter
+import app.linkora.data.Backup
 import app.linkora.data.Db
 import app.linkora.data.Prefs
 import app.linkora.download.DownloadEngine
@@ -22,9 +23,16 @@ class LinkoraApp : Application(), ImageLoaderFactory {
         CrashReporter.install(this)
         prefs = Prefs(this)
         db = Db(this)
+        // Reinstall memory: on a fresh install, restore history,
+        // favorites, settings and avatar from the public-Downloads
+        // backup BEFORE the UI/engine read them, so the same phone
+        // is recognised and nothing is forgotten. No-op otherwise.
+        Backup.restoreIfFresh(this, prefs, db)
         api = Api(this, prefs)
         engine = DownloadEngine(this, db, prefs, api)
         engine.restore()
+        // Keep that backup current (settings changes included).
+        Backup.startAutoBackup(this, prefs, db)
         // On-device yt-dlp engine: init + weekly update off main thread.
         Thread {
             runCatching {
