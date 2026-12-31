@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Link
@@ -40,11 +41,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.linkora.data.Platform
+import app.linkora.data.Prefs
 import app.linkora.theme.LocalLinkoraColors
 
 /**
@@ -110,7 +113,8 @@ fun OnboardingScreen(onFinish: () -> Unit) {
                         "downloads them one or two at a time so your phone never chokes."
                     else -> "Every video and song you save lives in your Library on " +
                         "this phone, with history and favorites. Play them offline " +
-                        "any time — no internet, no account, nothing leaves your device."
+                        "any time — no internet and no account needed, and your files " +
+                        "and history stay on this phone."
                 },
                 color = c.secondaryInk, fontSize = 15.sp, lineHeight = 22.sp,
                 textAlign = TextAlign.Center,
@@ -125,13 +129,18 @@ fun OnboardingScreen(onFinish: () -> Unit) {
         ) {
             repeat(last + 1) { i ->
                 Box(
-                    Modifier.height(8.dp)
-                        .width(if (i == page) 28.dp else 8.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(if (i == page) c.accent else c.subtle)
+                    Modifier.height(28.dp).width(if (i == page) 36.dp else 24.dp)
+                        .clip(RoundedCornerShape(14.dp))
                         .clickable { page = i },
-                )
-                if (i < last) Spacer(Modifier.width(8.dp))
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.height(8.dp)
+                            .width(if (i == page) 28.dp else 8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (i == page) c.accent else c.subtle),
+                    )
+                }
             }
         }
         Spacer(Modifier.height(22.dp))
@@ -232,22 +241,51 @@ private fun PasteLinkVisual() {
 @Composable
 private fun ChooseFormatVisual() {
     val c = LocalLinkoraColors.current
+    val context = LocalContext.current
+    // Not just a mock: tapping a row really saves it as the default
+    // used on quick save (changeable later in Settings).
+    var selected by remember {
+        mutableStateOf(
+            if (Prefs(context).defaultQuality == "720p MP4") 1 else 0
+        )
+    }
+    fun pick(index: Int) {
+        selected = index
+        val prefs = Prefs(context)
+        when (index) {
+            0 -> prefs.defaultQuality = "1080p MP4"
+            1 -> prefs.defaultQuality = "720p MP4"
+            else -> prefs.defaultAudio = "MP3 320k"
+        }
+    }
     VisualCard {
         VisualIcon(Icons.Filled.Tune)
         Spacer(Modifier.height(20.dp))
-        FormatMockRow(Icons.Filled.PlayArrow, "Full HD · 1080p MP4", "Best quality", true)
+        FormatMockRow(Icons.Filled.PlayArrow, "Full HD · 1080p MP4",
+            "Best quality", selected == 0) { pick(0) }
         Spacer(Modifier.height(10.dp))
-        FormatMockRow(Icons.Filled.PlayArrow, "HD · 720p MP4", "Smaller file", false)
+        FormatMockRow(Icons.Filled.PlayArrow, "HD · 720p MP4",
+            "Smaller file", selected == 1) { pick(1) }
         Spacer(Modifier.height(10.dp))
-        FormatMockRow(Icons.Filled.MusicNote, "MP3 · 320 kbps", "Audio only", false)
+        FormatMockRow(Icons.Filled.MusicNote, "MP3 · 320 kbps",
+            "Audio only", selected == 2) { pick(2) }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            "Tap one to make it your default — change it any time in Settings.",
+            color = c.mutedInk, fontSize = 12.5.sp,
+        )
     }
 }
 
 @Composable
-private fun FormatMockRow(icon: ImageVector, title: String, subtitle: String, selected: Boolean) {
+private fun FormatMockRow(
+    icon: ImageVector, title: String, subtitle: String, selected: Boolean,
+    onClick: () -> Unit,
+) {
     val c = LocalLinkoraColors.current
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+            .clickable { onClick() }
             .background(if (selected) c.accentSoft else c.raised)
             .then(
                 if (selected) Modifier.border(1.dp, c.accent, RoundedCornerShape(16.dp))
@@ -273,12 +311,16 @@ private fun FormatMockRow(icon: ImageVector, title: String, subtitle: String, se
 @Composable
 private fun OfflineLibraryVisual() {
     val c = LocalLinkoraColors.current
+    var videoFavorite by remember { mutableStateOf(true) }
+    var songFavorite by remember { mutableStateOf(false) }
     VisualCard {
         VisualIcon(Icons.Filled.LibraryMusic)
         Spacer(Modifier.height(20.dp))
-        LibraryMockRow(Icons.Filled.PlayArrow, "Saved video", "YouTube · 1080p", favorite = true)
+        LibraryMockRow(Icons.Filled.PlayArrow, "Saved video", "YouTube · 1080p",
+            favorite = videoFavorite) { videoFavorite = !videoFavorite }
         Spacer(Modifier.height(10.dp))
-        LibraryMockRow(Icons.Filled.MusicNote, "Saved song", "MP3 · 320 kbps", favorite = false)
+        LibraryMockRow(Icons.Filled.MusicNote, "Saved song", "MP3 · 320 kbps",
+            favorite = songFavorite) { songFavorite = !songFavorite }
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.History, null, tint = c.secondaryInk,
@@ -295,10 +337,12 @@ private fun OfflineLibraryVisual() {
 @Composable
 private fun LibraryMockRow(
     icon: ImageVector, title: String, subtitle: String, favorite: Boolean,
+    onToggleFavorite: () -> Unit,
 ) {
     val c = LocalLinkoraColors.current
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.raised)
+            .clickable { onToggleFavorite() }
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -313,9 +357,12 @@ private fun LibraryMockRow(
             Text(title, color = c.ink, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
             Text(subtitle, color = c.secondaryInk, fontSize = 12.5.sp)
         }
-        if (favorite) {
-            Icon(Icons.Filled.Favorite, null, tint = c.accent,
-                modifier = Modifier.size(20.dp))
-        }
+        Icon(
+            if (favorite) Icons.Filled.Favorite
+            else Icons.Filled.FavoriteBorder,
+            if (favorite) "Remove from favorites" else "Add to favorites",
+            tint = if (favorite) c.accent else c.mutedInk,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
