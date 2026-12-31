@@ -900,7 +900,12 @@ fun SettingsScreen(
             Spacer(Modifier.height(10.dp))
             Text(
                 "Linkora v${BuildConfig.VERSION_NAME} · Studio Edition · " +
-                    "History and files stay on this phone.",
+                    "History and files stay on this phone.\n" +
+                    "Download engine (yt-dlp): " +
+                    (app.linkora.engine.OnDevice.storedEngineVersion(context)
+                        ?: "checking…") +
+                    (app.linkora.engine.OnDevice.engineUpdateError
+                        ?.let { "\nEngine update failed: $it" } ?: ""),
                 color = c.mutedInk, fontSize = 12.5.sp,
             )
             Spacer(Modifier.height(28.dp))
