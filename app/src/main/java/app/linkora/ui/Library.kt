@@ -168,20 +168,28 @@ fun LibraryScreen(
                 item.author.contains(query, ignoreCase = true))
         }
     }
-    val active = visible.filter {
+    // Sort applies to every section, not just saved items: picking
+    // "Name"/"Largest" used to leave active and failed rows in
+    // whatever order they arrived, so the control looked broken
+    // whenever the saved list was empty.
+    fun sorted(list: List<DownloadItem>): List<DownloadItem> = when (sort) {
+        LibrarySort.NEWEST -> list.sortedByDescending { it.createdAt }
+        LibrarySort.OLDEST -> list.sortedBy { it.createdAt }
+        LibrarySort.LARGEST -> list.sortedByDescending { it.totalBytes }
+        LibrarySort.NAME -> list.sortedBy { it.title.lowercase() }
+    }
+    val active = sorted(visible.filter {
         it.state == DownloadState.DOWNLOADING || it.state == DownloadState.QUEUED ||
             it.state == DownloadState.PAUSED
-    }
+    })
     val saved = remember(visible, sort) {
-        val doneVisible = visible.filter { it.state == DownloadState.DONE }
-        when (sort) {
-            LibrarySort.NEWEST -> doneVisible.sortedByDescending { it.createdAt }
-            LibrarySort.OLDEST -> doneVisible.sortedBy { it.createdAt }
-            LibrarySort.LARGEST -> doneVisible.sortedByDescending { it.totalBytes }
-            LibrarySort.NAME -> doneVisible.sortedBy { it.title.lowercase() }
-        }
+        sorted(visible.filter { it.state == DownloadState.DONE })
     }
-    val failed = visible.filter { it.state == DownloadState.FAILED }
+    val failed = sorted(visible.filter { it.state == DownloadState.FAILED })
+    // Cancelled downloads used to match no section at all: after
+    // tapping Cancel the row vanished but search/filter/sort stayed
+    // over a blank list, with no way to retry or delete the entry.
+    val cancelled = sorted(visible.filter { it.state == DownloadState.CANCELLED })
 
     fun toggleSelected(id: Long) {
         selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
@@ -213,16 +221,25 @@ fun LibraryScreen(
                         fontWeight = FontWeight.Bold, fontSize = 16.sp,
                         modifier = Modifier.weight(1f),
                     )
+                    // Select-all acts on the visible (filtered)
+                    // saved items only, unioning with / removing
+                    // from any selection made under another filter
+                    // instead of silently discarding it.
+                    val visibleSavedIds = saved.mapTo(HashSet()) { it.id }
+                    val allVisibleSelected = visibleSavedIds.isNotEmpty() &&
+                        selectedIds.containsAll(visibleSavedIds)
                     Text(
-                        if (selectedIds.size == saved.size && saved.isNotEmpty())
-                            "Clear" else "Select all",
-                        color = c.secondaryInk, fontWeight = FontWeight.Bold,
+                        if (allVisibleSelected) "Clear" else "Select all",
+                        color = if (visibleSavedIds.isEmpty()) c.mutedInk
+                            else c.secondaryInk,
+                        fontWeight = FontWeight.Bold,
                         fontSize = 13.5.sp,
-                        modifier = Modifier.clickable {
-                            selectedIds =
-                                if (selectedIds.size == saved.size && saved.isNotEmpty())
-                                    emptySet()
-                                else saved.mapTo(HashSet()) { it.id }
+                        modifier = Modifier.clickable(
+                            enabled = visibleSavedIds.isNotEmpty(),
+                        ) {
+                            selectedIds = if (allVisibleSelected)
+                                selectedIds - visibleSavedIds
+                            else selectedIds + visibleSavedIds
                         }.padding(8.dp),
                     )
                     Spacer(Modifier.width(4.dp))
@@ -260,7 +277,10 @@ fun LibraryScreen(
                             fontFamily = MonoFont,
                         )
                     }
-                    if (done.isNotEmpty()) {
+                    // Only when something visible can actually be
+                    // selected; under a filter with no saved items
+                    // this used to open an empty selection mode.
+                    if (saved.isNotEmpty()) {
                         Text(
                             "Select", color = c.secondaryInk,
                             fontWeight = FontWeight.Bold, fontSize = 14.sp,
@@ -406,11 +426,15 @@ fun LibraryScreen(
                         fontWeight = FontWeight.Bold, fontSize = 18.sp)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        if (filter == "Favorites" && query.isBlank())
-                            "Tap the heart on any saved file to keep it here."
-                        else
-                            "Nothing in your saved history matched \"$query\". " +
-                                "Check the spelling or clear filters.",
+                        when {
+                            filter == "Favorites" && query.isBlank() ->
+                                "Tap the heart on any saved file to keep it here."
+                            query.isNotBlank() ->
+                                "Nothing in your saved history matched \"$query\". " +
+                                    "Check the spelling or clear filters."
+                            else ->
+                                "Nothing saved under the \"$filter\" filter yet."
+                        },
                         color = c.secondaryInk, fontSize = 13.5.sp,
                         textAlign = TextAlign.Center,
                     )
@@ -419,7 +443,13 @@ fun LibraryScreen(
                         Modifier.clip(RoundedCornerShape(14.dp)).background(c.ink)
                             .clickable { query = ""; filter = "All" }
                             .padding(horizontal = 22.dp, vertical = 13.dp),
-                    ) { Text("Clear search", color = c.canvas, fontWeight = FontWeight.Bold) }
+                    ) {
+                        Text(
+                            if (filter == "All") "Clear search"
+                            else "Clear search & filters",
+                            color = c.canvas, fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
             }
         }
@@ -504,6 +534,19 @@ fun LibraryScreen(
                 }
             }
         }
+        if (cancelled.isNotEmpty()) {
+            item { SectionTitle("Cancelled") }
+            items(cancelled, key = { it.id }) { item ->
+                DownloadRow(item, onClick = { onResume(item.id) }) {
+                    Icon(Icons.Filled.Refresh, "Download again", tint = c.accent,
+                        modifier = Modifier.size(22.dp).clickable { onResume(item.id) })
+                    Spacer(Modifier.width(10.dp))
+                    Icon(Icons.Filled.Delete, "Delete download", tint = c.accent,
+                        modifier = Modifier.size(22.dp)
+                            .clickable { confirmDeleteItem = item })
+                }
+            }
+        }
         item { Spacer(Modifier.height(16.dp)) }
     }
 
@@ -545,6 +588,7 @@ fun LibraryScreen(
                             it.state == DownloadState.PAUSED)
                 }.forEach { onCancel(it.id) }
             },
+            onSelectQueueItem = { downloadingFor = it },
         )
     }
     confirmDeleteItem?.let { item ->
@@ -558,7 +602,9 @@ fun LibraryScreen(
         )
     }
     if (confirmDeleteSelected) {
-        val selectedItems = saved.filter { it.id in selectedIds }
+        // All selected items, including ones selected under a
+        // different filter/search than the current one.
+        val selectedItems = done.filter { it.id in selectedIds }
         val count = selectedItems.size
         val noun = if (count == 1) "file" else "files"
         AlertDialog(
@@ -673,25 +719,32 @@ private fun ActiveDownloadCard(
             Box(
                 Modifier.size(44.dp).clip(RoundedCornerShape(13.dp)).background(c.raised)
                     .clickable {
-                        if (item.state == DownloadState.DOWNLOADING) onPause() else onResume()
+                        // Queued items pause too; resuming an
+                        // already-queued item was a silent no-op
+                        // behind a Play icon.
+                        if (item.state == DownloadState.PAUSED) onResume()
+                        else onPause()
                     },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    if (item.state == DownloadState.DOWNLOADING) Icons.Filled.Pause
-                    else Icons.Filled.PlayArrow,
-                    contentDescription = "Pause or resume", tint = c.ink,
+                    if (item.state == DownloadState.PAUSED) Icons.Filled.PlayArrow
+                    else Icons.Filled.Pause,
+                    contentDescription = if (item.state == DownloadState.PAUSED)
+                        "Resume download" else "Pause download",
+                    tint = c.ink,
                 )
             }
             Spacer(Modifier.width(8.dp))
             // Paused/queued downloads must be deletable, not only
-            // resumable: 3-dot opens delete confirmation.
+            // resumable. Delete icon (was a 3-dot menu icon that
+            // opened no menu, just the delete confirmation).
             Box(
                 Modifier.size(44.dp).clip(RoundedCornerShape(13.dp)).background(c.raised)
                     .clickable { onDelete() },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Filled.MoreVert, "Delete download", tint = c.accent)
+                Icon(Icons.Filled.Delete, "Delete download", tint = c.accent)
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -732,6 +785,7 @@ private fun DownloadingSheet(
     onCancel: () -> Unit,
     onClearQueue: () -> Unit = {},
     onDelete: (DownloadItem) -> Unit = {},
+    onSelectQueueItem: (DownloadItem) -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
     var confirmDelete by remember { mutableStateOf<DownloadItem?>(null) }
@@ -816,12 +870,16 @@ private fun DownloadingSheet(
                     Modifier.weight(1f).height(54.dp).clip(RoundedCornerShape(16.dp))
                         .background(c.ink)
                         .clickable {
-                            if (item.state == DownloadState.DOWNLOADING) onPause() else onResume()
+                            // Queued pauses; only a paused item
+                            // resumes (resuming a queued item was
+                            // a no-op).
+                            if (item.state == DownloadState.PAUSED) onResume()
+                            else onPause()
                         },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        if (item.state == DownloadState.DOWNLOADING) "Pause" else "Resume",
+                        if (item.state == DownloadState.PAUSED) "Resume" else "Pause",
                         color = c.canvas, fontWeight = FontWeight.Bold, fontSize = 15.5.sp,
                     )
                 }
@@ -857,6 +915,9 @@ private fun DownloadingSheet(
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 5.dp)
                             .clip(RoundedCornerShape(16.dp)).background(c.raised)
+                            // Tapping a queued row opens that
+                            // download in this sheet (was dead).
+                            .clickable { onSelectQueueItem(q) }
                             .padding(horizontal = 16.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -953,7 +1014,7 @@ fun FileOptionsSheet(
     var showRename by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
     var showDetails by remember { mutableStateOf(false) }
-    var newName by remember(item.id) { mutableStateOf(item.title) }
+    var newName by remember(item.id, item.title) { mutableStateOf(item.title) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1087,10 +1148,18 @@ fun FileOptionsSheet(
                     singleLine = true)
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (newName.isNotBlank()) onRename(newName.trim())
-                    showRename = false
-                }) { Text("Save") }
+                TextButton(
+                    // Blank name: Save disabled instead of
+                    // silently doing nothing. On save the whole
+                    // sheet closes, so it never shows the stale
+                    // pre-rename title.
+                    enabled = newName.isNotBlank(),
+                    onClick = {
+                        onRename(newName.trim())
+                        showRename = false
+                        onDismiss()
+                    },
+                ) { Text("Save") }
             },
             dismissButton = {
                 TextButton(onClick = { showRename = false }) { Text("Cancel") }
@@ -1218,13 +1287,14 @@ private fun SavedRow(
                 if (item.favorite) "Remove from favorites"
                 else "Add to favorites",
                 tint = if (item.favorite) c.accent else c.mutedInk,
-                modifier = Modifier.size(23.dp)
-                    .clickable { onToggleFavorite() }.padding(2.dp),
+                // Padding inside the clickable: ~39dp touch
+                // target instead of the bare 23dp icon.
+                modifier = Modifier.clickable { onToggleFavorite() }
+                    .padding(8.dp).size(23.dp),
             )
-            Spacer(Modifier.width(6.dp))
             Icon(Icons.Filled.MoreVert, "Options", tint = c.secondaryInk,
-                modifier = Modifier.size(23.dp)
-                    .clickable { onOptions() }.padding(2.dp))
+                modifier = Modifier.clickable { onOptions() }
+                    .padding(8.dp).size(23.dp))
         }
     }
 }
