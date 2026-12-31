@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -356,6 +357,11 @@ private fun PlayerContent(
     var repeatMode by remember {
         mutableStateOf(Prefs(context).repeatMode)
     }
+    // Video loop cycle, persisted separately from audio repeat:
+    // 0 = off, 1 = loop all (queue wraps), 2 = loop this video.
+    var videoRepeatMode by remember {
+        mutableStateOf(Prefs(context).videoRepeatMode)
+    }
     var soundOn by remember(item.id) { mutableStateOf(true) }
     var fullscreen by remember { mutableStateOf(false) }
     var showFsControls by remember { mutableStateOf(true) }
@@ -398,8 +404,39 @@ private fun PlayerContent(
                 Toast.LENGTH_SHORT).show()
         } else if (playing) p.pause() else p.play()
     }
+    // Tap cycles video loop off -> loop all -> loop one -> off,
+    // same as the audio repeat button. Loop-one is handed to
+    // ExoPlayer (REPEAT_MODE_ONE); loop-all is manual queue
+    // advance with wrap-around in the STATE_ENDED handler below,
+    // because the video player holds a single media item.
+    val cycleVideoRepeat: () -> Unit = {
+        videoRepeatMode = (videoRepeatMode + 1) % 3
+        Prefs(context).videoRepeatMode = videoRepeatMode
+        player?.repeatMode = if (videoRepeatMode == 2) {
+            Player.REPEAT_MODE_ONE
+        } else {
+            Player.REPEAT_MODE_OFF
+        }
+        // Turning loop on after the video already ended restarts it.
+        if (videoRepeatMode != 0 &&
+            player?.playbackState == Player.STATE_ENDED
+        ) {
+            player?.seekTo(0)
+            player?.play()
+        }
+        Toast.makeText(
+            context,
+            when (videoRepeatMode) {
+                1 -> "Loop all videos"
+                2 -> "Loop this video"
+                else -> "Loop off"
+            },
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
     val itemNow by rememberUpdatedState(item)
     val queueNow by rememberUpdatedState(queue)
+    val videoRepeatNow by rememberUpdatedState(videoRepeatMode)
 
     // Apply speed/repeat to whichever player instance is current
     // (a fresh ExoPlayer per video; the shared controller for audio).
@@ -407,7 +444,10 @@ private fun PlayerContent(
         player?.setPlaybackSpeed(speed)
         player?.volume = if (soundOn) 1f else 0f
         player?.repeatMode = if (item.kind != MediaKind.AUDIO) {
-            Player.REPEAT_MODE_OFF
+            // Loop-one loops inside ExoPlayer; loop-all/off advance
+            // manually on STATE_ENDED (single-item player).
+            if (videoRepeatMode == 2) Player.REPEAT_MODE_ONE
+            else Player.REPEAT_MODE_OFF
         } else when (repeatMode) {
             1 -> Player.REPEAT_MODE_ALL
             2 -> Player.REPEAT_MODE_ONE
@@ -429,13 +469,31 @@ private fun PlayerContent(
                 }
                 // Video only: audio auto-advances inside the service
                 // queue and reports through onMediaItemTransition.
-                // Repeat is audio-only, so a finished video always
-                // advances regardless of the persisted audio mode.
+                // Video loop: one = restart this video (normally
+                // ExoPlayer REPEAT_MODE_ONE never reaches ENDED),
+                // all = next video, wrapping to the first at the
+                // end of the queue; off = next video only.
                 if (state == Player.STATE_ENDED &&
                     itemNow.kind == MediaKind.VIDEO
                 ) {
                     val idx = queueNow.indexOfFirst { it.id == itemNow.id }
-                    queueNow.getOrNull(idx + 1)?.let(onNext)
+                    when (videoRepeatNow) {
+                        2 -> {
+                            current.seekTo(0)
+                            current.play()
+                        }
+                        1 -> {
+                            val next = queueNow.getOrNull(idx + 1)
+                                ?: queueNow.firstOrNull()
+                            if (next != null && next.id != itemNow.id) {
+                                onNext(next)
+                            } else {
+                                current.seekTo(0)
+                                current.play()
+                            }
+                        }
+                        else -> queueNow.getOrNull(idx + 1)?.let(onNext)
+                    }
                 }
             }
 
@@ -667,6 +725,42 @@ private fun PlayerContent(
                                     .coerceAtMost(maxOf(duration, position))
                                 player?.seekTo(t); position = t
                             }.padding(horizontal = 10.dp, vertical = 6.dp))
+                        // Loop: off -> all -> one, same cycle as
+                        // the normal player chip.
+                        Box(
+                            Modifier.size(36.dp).clip(CircleShape)
+                                .clickable { cycleVideoRepeat() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Filled.Repeat,
+                                when (videoRepeatMode) {
+                                    1 -> "Loop all videos"
+                                    2 -> "Loop this video"
+                                    else -> "Loop off"
+                                },
+                                tint = if (videoRepeatMode != 0) c.accent
+                                    else Color.White,
+                                modifier = Modifier.size(24.dp))
+                            if (videoRepeatMode == 2) {
+                                Box(
+                                    Modifier.align(Alignment.TopEnd)
+                                        .size(13.dp).clip(CircleShape)
+                                        .background(c.accent),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text("1", color = Color.White,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            if (videoRepeatMode != 0) {
+                                Box(
+                                    Modifier.align(Alignment.BottomCenter)
+                                        .size(4.dp).clip(CircleShape)
+                                        .background(c.accent),
+                                )
+                            }
+                        }
                         Icon(Icons.Filled.FullscreenExit, "Exit fullscreen",
                             tint = Color.White,
                             modifier = Modifier.size(26.dp)
@@ -1018,6 +1112,63 @@ private fun PlayerContent(
                     Spacer(Modifier.width(7.dp))
                     Text("Fullscreen", color = c.ink,
                         fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            // Loop + Mini chips: loop cycles off -> all -> one,
+            // red when active with a "1" badge for loop-one.
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (videoRepeatMode != 0) c.accentSoft
+                            else c.raised
+                        )
+                        .clickable { cycleVideoRepeat() }
+                        .padding(vertical = 11.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Filled.Repeat,
+                            when (videoRepeatMode) {
+                                1 -> "Loop all videos"
+                                2 -> "Loop this video"
+                                else -> "Loop off"
+                            },
+                            tint = if (videoRepeatMode != 0) c.accent
+                                else c.ink,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        if (videoRepeatMode == 2) {
+                            Box(
+                                Modifier.align(Alignment.TopEnd)
+                                    .offset(x = 6.dp, y = (-6).dp)
+                                    .size(13.dp).clip(CircleShape)
+                                    .background(c.accent),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("1", color = Color.White,
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        when (videoRepeatMode) {
+                            1 -> "Loop all"
+                            2 -> "Loop one"
+                            else -> "Loop off"
+                        },
+                        color = if (videoRepeatMode != 0) c.accent
+                            else c.ink,
+                        fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                    )
                 }
                 // Mini-player (PiP): shrink now, or it happens
                 // automatically when leaving the app while playing.
