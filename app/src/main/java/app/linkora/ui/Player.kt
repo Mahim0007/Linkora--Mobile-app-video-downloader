@@ -117,6 +117,31 @@ import kotlin.math.cos
 import kotlin.math.sqrt
 
 /**
+ * Repeat-one "1" badge. Always laid out fully INSIDE its parent
+ * box (parent must reserve room and must not clip to a circle,
+ * which used to slice the badge at the corner). The ring colour
+ * separates it from the icon behind it.
+ */
+@Composable
+private fun RepeatOneBadge(
+    modifier: Modifier = Modifier,
+    accent: Color,
+    ring: Color,
+) {
+    Box(
+        modifier.size(14.dp).clip(CircleShape)
+            .background(accent)
+            .border(1.5.dp, ring, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            "1", color = Color.White, fontSize = 8.sp,
+            fontWeight = FontWeight.Bold, maxLines = 1,
+        )
+    }
+}
+
+/**
  * Audio plays through the background [app.linkora.player.PlaybackService]
  * (notification + lock-screen controls, keeps playing screen-off);
  * video uses an in-activity ExoPlayer. Both feed the same UI below via
@@ -759,7 +784,7 @@ private fun PlayerContent(
                         // Loop: off -> all -> one, same cycle as
                         // the normal player chip.
                         Box(
-                            Modifier.size(36.dp).clip(CircleShape)
+                            Modifier.size(40.dp)
                                 .clickable { cycleVideoRepeat() },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -773,16 +798,10 @@ private fun PlayerContent(
                                     else Color.White,
                                 modifier = Modifier.size(24.dp))
                             if (videoRepeatMode == 2) {
-                                Box(
-                                    Modifier.align(Alignment.TopEnd)
-                                        .size(13.dp).clip(CircleShape)
-                                        .background(c.accent),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text("1", color = Color.White,
-                                        fontSize = 8.sp,
-                                        fontWeight = FontWeight.Bold)
-                                }
+                                RepeatOneBadge(
+                                    Modifier.align(Alignment.TopEnd),
+                                    accent = c.accent, ring = Color.Black,
+                                )
                             }
                             if (videoRepeatMode != 0) {
                                 Box(
@@ -981,7 +1000,7 @@ private fun PlayerContent(
                 // like every standard audio player. Red when active,
                 // small "1" badge for repeat-one. Persisted.
                 Box(
-                    Modifier.size(40.dp).clip(CircleShape).clickable {
+                    Modifier.size(44.dp).clickable {
                         repeatMode = (repeatMode + 1) % 3
                         Prefs(context).repeatMode = repeatMode
                         player?.repeatMode = when (repeatMode) {
@@ -1010,15 +1029,10 @@ private fun PlayerContent(
                         tint = if (repeatMode != 0) c.accent else c.secondaryInk,
                         modifier = Modifier.size(26.dp))
                     if (repeatMode == 2) {
-                        Box(
-                            Modifier.align(Alignment.TopEnd)
-                                .size(14.dp).clip(CircleShape)
-                                .background(c.accent),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("1", color = Color.White,
-                                fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                        }
+                        RepeatOneBadge(
+                            Modifier.align(Alignment.TopEnd),
+                            accent = c.accent, ring = c.canvas,
+                        )
                     }
                     if (repeatMode != 0) {
                         // Active dot under the icon (Spotify-style).
@@ -1122,7 +1136,8 @@ private fun PlayerContent(
                     )
                     Spacer(Modifier.width(7.dp))
                     Text(if (soundOn) "Sound on" else "Sound off",
-                        color = c.ink, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        color = c.ink, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Row(
                     Modifier.weight(1.4f).clip(RoundedCornerShape(12.dp))
@@ -1142,7 +1157,8 @@ private fun PlayerContent(
                     )
                     Spacer(Modifier.width(7.dp))
                     Text("Fullscreen", color = c.ink,
-                        fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -1163,7 +1179,7 @@ private fun PlayerContent(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
                         Icon(
                             Icons.Filled.Repeat,
                             when (videoRepeatMode) {
@@ -1176,17 +1192,11 @@ private fun PlayerContent(
                             modifier = Modifier.size(18.dp),
                         )
                         if (videoRepeatMode == 2) {
-                            Box(
-                                Modifier.align(Alignment.TopEnd)
-                                    .offset(x = 6.dp, y = (-6).dp)
-                                    .size(13.dp).clip(CircleShape)
-                                    .background(c.accent),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text("1", color = Color.White,
-                                    fontSize = 8.sp,
-                                    fontWeight = FontWeight.Bold)
-                            }
+                            RepeatOneBadge(
+                                Modifier.align(Alignment.TopEnd),
+                                accent = c.accent,
+                                ring = c.accentSoft,
+                            )
                         }
                     }
                     Spacer(Modifier.width(7.dp))
@@ -1227,7 +1237,7 @@ private fun PlayerContent(
                         )
                         Spacer(Modifier.width(7.dp))
                         Text("Mini", color = c.ink,
-                            fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
                     }
                 }
             }
@@ -1326,7 +1336,8 @@ private fun PlayerChip(modifier: Modifier, label: String, onClick: () -> Unit) {
             .clickable { onClick() }.padding(vertical = 11.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = c.ink, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        Text(label, color = c.ink, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
