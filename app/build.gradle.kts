@@ -111,4 +111,6 @@ dependencies {
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
     // JVM unit tests (CI: :app:testDebugUnitTest)
     testImplementation("junit:junit:4.13.2")
+    // Real org.json for JVM unit tests (Android stub throws "not mocked")
+    testImplementation("org.json:json:20240303")
 }
