@@ -20,6 +20,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +39,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -72,6 +75,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -289,6 +293,35 @@ private fun PlayerContent(
     var soundOn by remember { mutableStateOf(true) }
     var fullscreen by remember { mutableStateOf(false) }
     var showFsControls by remember { mutableStateOf(true) }
+    // Double-tap seek feedback (YouTube style): side + accumulated
+    // seconds; rapid double taps add up (10, 20, 30...).
+    var seekHintForward by remember { mutableStateOf<Boolean?>(null) }
+    var seekHintSeconds by remember { mutableStateOf(0) }
+    var seekHintKey by remember { mutableStateOf(0) }
+    val doubleTapSeek: (Boolean) -> Unit = { forward ->
+        val current = player?.currentPosition ?: position
+        val target = (current + if (forward) 10_000L else -10_000L)
+            .coerceIn(0L, maxOf(duration, current))
+        player?.seekTo(target)
+        position = target
+        seekHintSeconds =
+            if (seekHintForward == forward) seekHintSeconds + 10 else 10
+        seekHintForward = forward
+        seekHintKey++
+    }
+    // pointerInput(Unit) keeps its first lambda, so route through
+    // updated-state holders to always see current player/playing.
+    val doubleTapSeekNow by rememberUpdatedState(doubleTapSeek)
+    val playingNow by rememberUpdatedState(playing)
+    val playerNow by rememberUpdatedState(player)
+    val showFsControlsNow by rememberUpdatedState(showFsControls)
+    LaunchedEffect(seekHintKey) {
+        if (seekHintKey > 0) {
+            delay(750)
+            seekHintForward = null
+            seekHintSeconds = 0
+        }
+    }
     val scope = rememberCoroutineScope()
     val repeatNow by rememberUpdatedState(repeatMode)
     val itemNow by rememberUpdatedState(item)
@@ -416,7 +449,14 @@ private fun PlayerContent(
     if (fullscreen && item.kind == MediaKind.VIDEO) {
         Box(
             Modifier.fillMaxSize().background(Color.Black)
-                .clickable { showFsControls = !showFsControls },
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = { showFsControls = !showFsControlsNow },
+                        onDoubleTap = { offset ->
+                            doubleTapSeekNow(offset.x > size.width / 2f)
+                        },
+                    )
+                },
         ) {
             AndroidView(
                 factory = { ctx ->
@@ -434,6 +474,12 @@ private fun PlayerContent(
                 onRelease = { it.player = null },
                 modifier = Modifier.fillMaxSize(),
             )
+            seekHintForward?.let { forward ->
+                SeekHint(forward, seekHintSeconds,
+                    Modifier.align(
+                        if (forward) Alignment.CenterEnd
+                        else Alignment.CenterStart))
+            }
             if (showFsControls) {
                 // Top bar: title + exit
                 Row(
@@ -540,6 +586,21 @@ private fun PlayerContent(
         Spacer(Modifier.height(20.dp))
 
         if (item.kind == MediaKind.VIDEO) {
+          Box(
+            Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(20.dp)).background(Color.Black)
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = {
+                            if (playingNow) playerNow?.pause()
+                            else playerNow?.play()
+                        },
+                        onDoubleTap = { offset ->
+                            doubleTapSeekNow(offset.x > size.width / 2f)
+                        },
+                    )
+                },
+          ) {
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
@@ -553,10 +614,15 @@ private fun PlayerContent(
                     }
                 },
                 onRelease = { it.player = null },
-                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                    .clickable { if (playing) player?.pause() else player?.play() }
-                    .clip(RoundedCornerShape(20.dp)).background(Color.Black),
+                modifier = Modifier.fillMaxSize(),
             )
+            seekHintForward?.let { forward ->
+                SeekHint(forward, seekHintSeconds,
+                    Modifier.align(
+                        if (forward) Alignment.CenterEnd
+                        else Alignment.CenterStart))
+            }
+          }
         } else {
             // Studio tape-deck style cover
             Box(
@@ -1068,6 +1134,29 @@ private fun Waveform(progress: Float, seed: Long) {
                 strokeWidth = gap * 0.45f,
                 cap = androidx.compose.ui.graphics.StrokeCap.Round,
             )
+        }
+    }
+}
+
+
+/** YouTube-style double-tap seek feedback: ripple disc + label. */
+@Composable
+private fun SeekHint(forward: Boolean, seconds: Int, modifier: Modifier) {
+    Box(
+        modifier.padding(horizontal = 28.dp).size(96.dp)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.22f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+                if (forward) Icons.Filled.FastForward
+                else Icons.Filled.FastRewind,
+                contentDescription = null, tint = Color.White,
+                modifier = Modifier.size(34.dp),
+            )
+            Text("$seconds seconds", color = Color.White,
+                fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
