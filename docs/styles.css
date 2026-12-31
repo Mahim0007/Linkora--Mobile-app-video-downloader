@@ -210,6 +210,9 @@ button:disabled,
 
 /* Hero */
 .hero {
+  min-height: calc(100svh - 72px);
+  display: flex;
+  align-items: center;
   padding: 48px 0 64px;
 }
 

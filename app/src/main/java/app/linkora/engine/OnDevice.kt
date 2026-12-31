@@ -929,7 +929,7 @@ object OnDevice {
             }
         }
 
-        // Hybrid fast path: single YouTube videos resolve in ~1-3 s via
+        // Hybrid fast path 1: single YouTube videos resolve in ~1-3 s via
         // NewPipeExtractor + OkHttp without booting embedded Python.
         if (YouTubeFastExtractor.isSingleYouTubeVideo(url)) {
             try {
@@ -945,6 +945,34 @@ object OnDevice {
                 return ok
             } catch (e: Throwable) {
                 Log.w("LinkoraEngine", "NewPipe fast resolve failed; falling back to yt-dlp", e)
+            }
+        }
+
+        // Hybrid fast path 2: Reddit / X / Instagram / Facebook pure-JVM OkHttp extractors
+        // (1-2 s, zero Python boot), falling back seamlessly to yt-dlp Nightly on failure.
+        val normalized = normalizeUrl(url)
+        val fastPlatform = Platform.fromUrl(normalized)
+        if (SocialFastExtractor.supports(fastPlatform) &&
+            "list=" !in normalized && "/playlist" !in normalized
+        ) {
+            try {
+                val media = SocialFastExtractor.resolve(normalized, fastPlatform)
+                val ok = ResolveResult.Ok(media)
+                synchronized(cache) {
+                    cache[key] = Cached(System.currentTimeMillis(), ok)
+                }
+                Log.i(
+                    "LinkoraEngine",
+                    "resolve fast-${fastPlatform.name.lowercase()} took " +
+                        "${System.currentTimeMillis() - startedAt} ms"
+                )
+                return ok
+            } catch (e: Throwable) {
+                Log.w(
+                    "LinkoraEngine",
+                    "Social fast resolve failed for $fastPlatform; falling back to yt-dlp",
+                    e
+                )
             }
         }
 
@@ -1492,9 +1520,8 @@ object OnDevice {
         downloadGen[itemId] = gen
         fun stillCurrent() = downloadGen[itemId] == gen
 
-        // Hybrid fast path for YouTube: chunked HTTP Range requests (3 MB chunks)
-        // via shared OkHttpClient + lossless FFmpeg muxing (-c copy) / audio extract.
-        // Falls back automatically to youtubedl-android if direct stream fails.
+        // Hybrid fast path 1 for YouTube: parallel segmented HTTP Range requests
+        // + zero-subprocess NativeMuxer (H.264/AAC MP4) with FFmpeg fallback.
         if (YouTubeFastExtractor.isSingleYouTubeVideo(url)) {
             try {
                 val fastFile = YouTubeFastExtractor.download(
@@ -1516,6 +1543,41 @@ object OnDevice {
                     throw IOException("Download cancelled.")
                 }
                 Log.w("LinkoraEngine", "Fast YouTube download failed; falling back to yt-dlp", fastErr)
+            }
+        }
+
+        // Hybrid fast path 2 for Reddit / X / Instagram / Facebook:
+        // direct parallel Range download + NativeMuxer (with FFmpeg/yt-dlp fallback).
+        val normalizedSocial = normalizeUrl(url)
+        val socialPlatform = Platform.fromUrl(normalizedSocial)
+        if (SocialFastExtractor.supports(socialPlatform) &&
+            SocialFastExtractor.hasCachedPlan(normalizedSocial)
+        ) {
+            try {
+                val fastFile = SocialFastExtractor.download(
+                    itemId = itemId,
+                    normalizedUrl = normalizedSocial,
+                    platform = socialPlatform,
+                    kind = kind,
+                    formatId = formatId,
+                    dir = dir,
+                    baseName = baseName,
+                    wantedHeight = height,
+                    isCancelled = { !stillCurrent() },
+                    runFfmpeg = { args -> execFfmpeg(context, itemId, args) },
+                    onProgress = onProgress,
+                )
+                if (stillCurrent()) downloadGen.remove(itemId)
+                return fastFile
+            } catch (fastErr: Throwable) {
+                if (!stillCurrent()) {
+                    throw IOException("Download cancelled.")
+                }
+                Log.w(
+                    "LinkoraEngine",
+                    "Fast $socialPlatform download failed; falling back to yt-dlp",
+                    fastErr
+                )
             }
         }
 

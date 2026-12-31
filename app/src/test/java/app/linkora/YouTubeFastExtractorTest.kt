@@ -1,9 +1,12 @@
 package app.linkora
 
 import app.linkora.data.MediaKind
+import app.linkora.data.Platform
 import app.linkora.data.pickPreferredFormat
+import app.linkora.engine.NativeMuxer
 import app.linkora.engine.NewPipeDownloader
 import app.linkora.engine.OnDevice
+import app.linkora.engine.SocialFastExtractor
 import app.linkora.engine.YouTubeFastExtractor
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLException
@@ -225,5 +228,77 @@ class YouTubeFastExtractorTest {
         assertTrue(custom.hasOption("--force-ipv4"))
         assertEquals("15", custom.getOption("--socket-timeout"))
         assertEquals("/custom/cache", custom.getOption("--cache-dir"))
+    }
+
+    @Test
+    fun parallelByteSegmentsPartitionCleanly() {
+        val segs = YouTubeFastExtractor.buildByteSegments(totalBytes = 10_000_000L, chunkSize = 3_000_000L, startOffset = 3_000_000L)
+        assertEquals(3, segs.size)
+        assertEquals(3_000_000L..5_999_999L, segs[0])
+        assertEquals(6_000_000L..8_999_999L, segs[1])
+        assertEquals(9_000_000L..9_999_999L, segs[2])
+        assertTrue(YouTubeFastExtractor.buildByteSegments(0L).isEmpty())
+    }
+
+    @Test
+    fun nativeMuxerMimeCompatibility() {
+        assertTrue(NativeMuxer.isSupportedVideoMime("video/avc"))
+        assertTrue(NativeMuxer.isSupportedVideoMime("video/hevc"))
+        assertFalse(NativeMuxer.isSupportedVideoMime("video/x-vnd.on2.vp9"))
+        assertTrue(NativeMuxer.isSupportedAudioMime("audio/mp4a-latm"))
+        assertFalse(NativeMuxer.isSupportedAudioMime("audio/opus"))
+    }
+
+    @Test
+    fun socialFastExtractorsParseRedditXAndOgVideo() {
+        val redditJson = """
+            [{"data":{"children":[{"data":{
+              "title":"Cool clip",
+              "author":"mahim",
+              "secure_media":{"reddit_video":{
+                "fallback_url":"https://v.redd.it/xyz/DASH_720.mp4?source=fallback",
+                "height":720,"width":1280,"duration":18,"bitrate_kbps":2400,"is_gif":false
+              }}
+            }}]}}]
+        """.trimIndent()
+        val rPlan = SocialFastExtractor.parseRedditJson("https://www.reddit.com/r/videos/comments/abc/", redditJson)
+        assertEquals(Platform.REDDIT, rPlan.platform)
+        assertEquals("Cool clip", rPlan.media.title)
+        assertEquals("u/mahim", rPlan.media.author)
+        assertTrue(rPlan.tracks.first().audioCandidateUrls.any { it.contains("CMAF_AUDIO_128.mp4") })
+
+        val xJson = """
+            {"tweet":{
+              "text":"Launch video!",
+              "author":{"screen_name":"linkora","name":"Linkora"},
+              "media":{"videos":[{
+                "duration":12.4,
+                "width":1280,"height":720,
+                "thumbnail_url":"https://pbs.twimg.com/thumb.jpg",
+                "formats":[
+                  {"url":"https://video.twimg.com/ext/1280x720/a.mp4","container":"mp4","bitrate":2176000},
+                  {"url":"https://video.twimg.com/ext/640x360/b.mp4","container":"mp4","bitrate":832000}
+                ]
+              }]}
+            }}
+        """.trimIndent()
+        val xPlan = SocialFastExtractor.parseFxTwitterJson("https://x.com/linkora/status/123456", xJson)
+        assertEquals(Platform.X, xPlan.platform)
+        assertEquals("@linkora", xPlan.media.author)
+        assertEquals(2, xPlan.tracks.size)
+
+        val ogHtml = """
+            <html><head>
+              <meta property="og:title" content="IG Reel" />
+              <meta property="og:image" content="https://cdn.example/thumb.jpg" />
+              <meta property="og:video:secure_url" content="https://cdn.example/reel.mp4?a=1&amp;b=2" />
+              <meta property="og:video:width" content="1080" />
+              <meta property="og:video:height" content="1920" />
+            </head></html>
+        """.trimIndent()
+        val igPlan = SocialFastExtractor.parseOgVideoHtml("https://www.instagram.com/reel/xyz/", Platform.INSTAGRAM, ogHtml)
+        assertEquals("IG Reel", igPlan.media.title)
+        assertEquals("https://cdn.example/reel.mp4?a=1&b=2", igPlan.tracks.first().url)
+        assertEquals(1080, igPlan.tracks.first().height)
     }
 }

@@ -107,7 +107,7 @@ val MonoFont = FontFamily(
     Font(GoogleFont("JetBrains Mono"), googleFontProvider, FontWeight.Bold),
 )
 
-/** Material typography with Instrument Sans on every style. */
+/** Material typography with Instrument Sans and tabular numeric support. */
 private val LinkoraTypography: Typography = Typography().let { base ->
     Typography(
         displayLarge = base.displayLarge.copy(fontFamily = InstrumentSans),
@@ -128,6 +128,9 @@ private val LinkoraTypography: Typography = Typography().let { base ->
     )
 }
 
+/** Tabular numbers + slashed zeros for speeds, percentages, sizes, and URLs. */
+val TabularMonoFeatures = "tnum, zero"
+
 // compositionLocalOf (not static): during the dark<->light animation the
 // value changes every frame, and only composables that actually read the
 // colors should recompose — not the whole tree.
@@ -145,7 +148,7 @@ enum class ThemeMode { DARK, LIGHT, SYSTEM }
  */
 @Composable
 private fun animatedLinkoraColors(target: LinkoraColors): LinkoraColors {
-    val spec = tween<Color>(durationMillis = 500, easing = FastOutSlowInEasing)
+    val spec = tween<Color>(durationMillis = 260, easing = FastOutSlowInEasing)
     val canvas by animateColorAsState(target.canvas, spec, label = "canvas")
     val surface by animateColorAsState(target.surface, spec, label = "surface")
     val raised by animateColorAsState(target.raised, spec, label = "raised")

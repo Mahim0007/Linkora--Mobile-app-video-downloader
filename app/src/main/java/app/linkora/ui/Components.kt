@@ -1,11 +1,22 @@
 package app.linkora.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,12 +35,26 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
+import kotlinx.coroutines.delay
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -72,6 +97,7 @@ import app.linkora.data.youtubeThumbnailUrl
 import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.MonoFont
 import app.linkora.theme.PlatformColors
+import app.linkora.theme.TabularMonoFeatures
 import coil.compose.AsyncImage
 
 /**
@@ -605,6 +631,7 @@ fun DownloadRow(
             Text(
                 "${item.platform.label} · ${displayFormat(item)} · ${figmaBytes(item.totalBytes)}",
                 color = c.secondaryInk, fontSize = 12.5.sp, fontFamily = MonoFont,
+                style = TextStyle(fontFeatureSettings = TabularMonoFeatures),
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             if (item.state == app.linkora.data.DownloadState.FAILED &&
@@ -627,12 +654,42 @@ fun PrimaryButton(
     showDownloadIcon: Boolean = false, onClick: () -> Unit,
 ) {
     val c = LocalLinkoraColors.current
+    val haptic = LocalHapticFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.965f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "primaryBtnScale",
+    )
+    val debouncedClick = rememberDebouncedClick {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onClick()
+    }
+    val shape = RoundedCornerShape(16.dp)
     Box(
         Modifier.fillMaxWidth().heightIn(min = 56.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .then(
+                if (enabled) Modifier.shadow(
+                    elevation = 10.dp,
+                    shape = shape,
+                    ambientColor = c.accent.copy(alpha = 0.45f),
+                    spotColor = c.accent.copy(alpha = 0.55f),
+                ) else Modifier
+            )
+            .clip(shape)
             .background(if (enabled) c.accent else c.subtle)
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clickable(enabled = enabled) { onClick() },
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = null,
+                onClick = debouncedClick,
+            )
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -644,7 +701,7 @@ fun PrimaryButton(
             Text(
                 text, color = c.onAccent, fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -654,12 +711,33 @@ fun PrimaryButton(
 @Composable
 fun WhiteButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
     val c = LocalLinkoraColors.current
+    val haptic = LocalHapticFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.965f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "whiteBtnScale",
+    )
+    val debouncedClick = rememberDebouncedClick {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onClick()
+    }
     Box(
         Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(RoundedCornerShape(16.dp))
             .background(if (enabled) c.ink else c.subtle)
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clickable(enabled = enabled) { onClick() },
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = null,
+                onClick = debouncedClick,
+            )
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -669,9 +747,284 @@ fun WhiteButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
             Text(
                 text, color = c.canvas, fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+// ---- Reusable tactile, motion & loading primitives ----
+
+/** Prevents accidental double-taps from triggering duplicate downloads/actions. */
+@Composable
+fun rememberDebouncedClick(windowMs: Long = 450L, action: () -> Unit): () -> Unit {
+    val lastClickMs = remember { mutableLongStateOf(0L) }
+    return remember(action, windowMs) {
+        {
+            val now = System.currentTimeMillis()
+            if (now - lastClickMs.longValue >= windowMs) {
+                lastClickMs.longValue = now
+                action()
+            }
+        }
+    }
+}
+
+/** Soft radial ambient glow behind hero/header elements (eased alpha falloff). */
+fun Modifier.ambientGlow(color: Color, alpha: Float = 0.14f): Modifier = this.drawBehind {
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(color.copy(alpha = alpha), Color.Transparent),
+            center = Offset(size.width * 0.5f, size.height * 0.25f),
+            radius = size.maxDimension * 0.68f,
+        ),
+        radius = size.maxDimension * 0.68f,
+        center = Offset(size.width * 0.5f, size.height * 0.25f),
+    )
+}
+
+/** Damped horizontal shake for error cards so failure feels unmistakable. */
+@Composable
+fun Modifier.shakeOnError(key: Any): Modifier {
+    val offsetX = remember(key) { Animatable(0f) }
+    LaunchedEffect(key) {
+        listOf(-12f, 10f, -7f, 5f, -2f, 0f).forEach { target ->
+            offsetX.animateTo(target, tween(durationMillis = 42, easing = FastOutSlowInEasing))
+        }
+    }
+    return this.graphicsLayer { translationX = offsetX.value }
+}
+
+/** Animated skeleton shimmer placeholder matching real content layout. */
+@Composable
+fun SkeletonShimmerBox(modifier: Modifier = Modifier, corner: Int = 10) {
+    val c = LocalLinkoraColors.current
+    val transition = rememberInfiniteTransition(label = "skeletonShimmer")
+    val shift by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "skeletonShift",
+    )
+    Box(
+        modifier
+            .clip(RoundedCornerShape(corner.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(c.raised, c.subtle.copy(alpha = 0.9f), c.raised),
+                    start = Offset(shift * 600f - 300f, 0f),
+                    end = Offset(shift * 600f, 0f),
+                )
+            )
+    )
+}
+
+/** Copy-to-check control: flips briefly to a green checkmark + "Copied!". */
+@Composable
+fun CopyCheckButton(
+    textToCopy: String,
+    label: String = "Copy",
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalLinkoraColors.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    var copied by remember(textToCopy) { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_800)
+            copied = false
+        }
+    }
+
+    Row(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (copied) c.success.copy(alpha = 0.16f) else c.raised)
+            .border(1.dp, if (copied) c.success.copy(alpha = 0.45f) else c.border, RoundedCornerShape(12.dp))
+            .clickable {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Linkora", textToCopy))
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                copied = true
+            }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AnimatedContent(
+            targetState = copied,
+            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(150)) },
+            label = "copyCheck",
+        ) { done ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    if (done) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                    contentDescription = if (done) "Copied" else label,
+                    tint = if (done) c.success else c.ink,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (done) "Copied!" else label,
+                    color = if (done) c.success else c.ink,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+/** Undo toast banner with a live circular countdown ring and swipe-to-dismiss. */
+@Composable
+fun UndoToastBanner(
+    message: String,
+    durationMs: Long = 4_000L,
+    onUndo: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalLinkoraColors.current
+    val progress = remember(message, durationMs) { Animatable(1f) }
+    var dragOffsetX by remember(message) { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(message, durationMs) {
+        progress.snapTo(1f)
+        progress.animateTo(0f, tween(durationMs.toInt(), easing = LinearEasing))
+        onDismiss()
+    }
+
+    Row(
+        modifier
+            .fillMaxWidth()
+            .graphicsLayer { translationX = dragOffsetX }
+            .pointerInput(message) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        if (kotlin.math.abs(dragOffsetX) > 120f) onDismiss()
+                        else dragOffsetX = 0f
+                    },
+                    onHorizontalDrag = { _, dragAmount ->
+                        dragOffsetX += dragAmount
+                    },
+                )
+            }
+            .shadow(12.dp, RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .background(c.raised)
+            .border(1.dp, c.border, RoundedCornerShape(16.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Canvas(Modifier.size(22.dp)) {
+            val stroke = 2.5.dp.toPx()
+            drawArc(
+                color = c.border,
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                style = Stroke(width = stroke, cap = StrokeCap.Round),
+            )
+            drawArc(
+                color = c.accent,
+                startAngle = -90f,
+                sweepAngle = 360f * progress.value,
+                useCenter = false,
+                style = Stroke(width = stroke, cap = StrokeCap.Round),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(
+            message,
+            color = c.ink,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            "Undo",
+            color = c.accent,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { onUndo() }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+    }
+}
+
+/** Press-and-hold destructive confirmation control (prevents accidental permanent deletes). */
+@Composable
+fun HoldToConfirmButton(
+    text: String,
+    holdMs: Long = 900L,
+    onConfirmed: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalLinkoraColors.current
+    val haptic = LocalHapticFeedback.current
+    var holding by remember { mutableStateOf(false) }
+    val fill = remember { Animatable(0f) }
+
+    LaunchedEffect(holding) {
+        if (holding) {
+            fill.animateTo(1f, tween(holdMs.toInt(), easing = LinearEasing))
+            if (holding) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                holding = false
+                fill.snapTo(0f)
+                onConfirmed()
+            }
+        } else {
+            fill.animateTo(0f, tween(160, easing = FastOutSlowInEasing))
+        }
+    }
+
+    Box(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(c.accentSoft)
+            .border(1.dp, c.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        holding = true
+                        tryAwaitRelease()
+                        holding = false
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (fill.value > 0.01f) {
+            Box(
+                Modifier.align(Alignment.CenterStart)
+                    .fillMaxWidth(fill.value.coerceIn(0f, 1f))
+                    .height(48.dp)
+                    .background(c.accent)
+            )
+        }
+        Text(
+            if (holding) "Keep holding…" else text,
+            color = if (fill.value > 0.55f) c.onAccent else c.accent,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
     }
 }
 

@@ -7,6 +7,13 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -85,6 +92,7 @@ import app.linkora.data.MediaKind
 import app.linkora.data.youtubeThumbnailUrl
 import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.MonoFont
+import app.linkora.theme.TabularMonoFeatures
 
 private enum class LibrarySort(val label: String) {
     NEWEST("Newest"), OLDEST("Oldest"), LARGEST("Largest"), NAME("Name")
@@ -153,9 +161,20 @@ fun LibraryScreen(
         "All", "Video", "Audio", "YouTube", "Instagram",
         "Favorites", "Facebook", "X", "Reddit",
     )
+    // Optimistic undo queue: hides a deleted item immediately and waits
+    // 4 s (countdown ring + swipe-to-dismiss) before permanent removal.
+    var pendingUndo by remember { mutableStateOf<Pair<DownloadItem, Boolean>?>(null) }
+
+    fun scheduleDeleteWithUndo(item: DownloadItem, deleteFile: Boolean) {
+        pendingUndo?.let { (prev, prevDel) -> onDelete(prev, prevDel) }
+        pendingUndo = item to deleteFile
+    }
+
     // Memoized so progress/speed ticks don't re-filter and re-sort the list.
-    val visible = remember(items, filter, query) {
+    val visible = remember(items, filter, query, pendingUndo) {
+        val hiddenId = pendingUndo?.first?.id
         items.filter { item ->
+            if (item.id == hiddenId) return@filter false
             val matchesFilter = when (filter) {
                 "All" -> true
                 "Favorites" -> item.favorite
@@ -199,8 +218,9 @@ fun LibraryScreen(
         selectedIds = emptySet()
     }
 
+    Box(Modifier.fillMaxSize().background(c.canvas)) {
     LazyColumn(
-        Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 18.dp),
+        Modifier.fillMaxSize().padding(horizontal = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -275,6 +295,7 @@ fun LibraryScreen(
                                 "${if (totalOnDevice > 0) figmaBytes(totalOnDevice) else "0 MB"} on device",
                             color = c.secondaryInk, fontSize = 13.sp,
                             fontFamily = MonoFont,
+                            style = TextStyle(fontFeatureSettings = TabularMonoFeatures),
                         )
                     }
                     // Only when something visible can actually be
@@ -361,22 +382,28 @@ fun LibraryScreen(
                         tint = c.secondaryInk, modifier = Modifier.size(22.dp),
                     )
                 }
-                if (sortOpen) {
-                    LibrarySort.entries.forEach { option ->
-                        val sel = sort == option
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .background(if (sel) c.accentSoft else Color.Transparent)
-                                .clickable { sort = option; sortOpen = false }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(option.label, fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (sel) c.accent else c.ink,
-                                modifier = Modifier.weight(1f))
-                            if (sel) Icon(Icons.Filled.Check, "Selected",
-                                tint = c.accent, modifier = Modifier.size(20.dp))
+                AnimatedVisibility(
+                    visible = sortOpen,
+                    enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                    exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(140)),
+                ) {
+                    Column {
+                        LibrarySort.entries.forEach { option ->
+                            val sel = sort == option
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .background(if (sel) c.accentSoft else Color.Transparent)
+                                    .clickable { sort = option; sortOpen = false }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(option.label, fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (sel) c.accent else c.ink,
+                                    modifier = Modifier.weight(1f))
+                                if (sel) Icon(Icons.Filled.Check, "Selected",
+                                    tint = c.accent, modifier = Modifier.size(20.dp))
+                            }
                         }
                     }
                 }
@@ -549,6 +576,20 @@ fun LibraryScreen(
         }
         item { Spacer(Modifier.height(16.dp)) }
     }
+    pendingUndo?.let { (undoItem, undoDeleteFile) ->
+        UndoToastBanner(
+            message = "Removed \"${undoItem.title.take(28)}\"",
+            onUndo = { pendingUndo = null },
+            onDismiss = {
+                pendingUndo = null
+                onDelete(undoItem, undoDeleteFile)
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        )
+    }
+    }
 
     optionsFor?.let { item ->
         FileOptionsSheet(
@@ -558,7 +599,11 @@ fun LibraryScreen(
             onShare = { optionsFor = null; onShare(item) },
             onOpenWith = { optionsFor = null; onOpenWith(item) },
             onRename = { name -> onRename(item.id, name) },
-            onDelete = { deleteFile -> optionsFor = null; onDelete(item, deleteFile) },
+            onDelete = { deleteFile ->
+                optionsFor = null
+                if (deleteFile) onDelete(item, true)
+                else scheduleDeleteWithUndo(item, false)
+            },
             onToggleFavorite = { optionsFor = null; onToggleFavorite(item) },
         )
     }
@@ -996,7 +1041,7 @@ private fun StatBox(modifier: Modifier, value: String, label: String) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(value, color = c.ink, fontWeight = FontWeight.Bold, fontSize = 15.sp,
-            fontFamily = MonoFont)
+            fontFamily = MonoFont, style = TextStyle(fontFeatureSettings = TabularMonoFeatures))
         Text(label, color = c.secondaryInk, fontSize = 11.5.sp)
     }
 }
@@ -1135,7 +1180,11 @@ fun FileOptionsSheet(
                     DetailLine("Format", displayFormat(item))
                     DetailLine("Size", figmaBytes(item.totalBytes))
                     DetailLine("Saved", savedDate)
-                    if (item.url.isNotBlank()) DetailLine("Source link", item.url)
+                    if (item.url.isNotBlank()) {
+                        DetailLine("Source link", item.url)
+                        Spacer(Modifier.height(8.dp))
+                        CopyCheckButton(textToCopy = item.url, label = "Copy link")
+                    }
                 }
             },
             confirmButton = {
@@ -1190,13 +1239,11 @@ fun FileOptionsSheet(
                         "Removes it from Linkora history only. " +
                             "The file stays on your device.",
                     ) { showDelete = false; onDelete(false) }
-                    Spacer(Modifier.height(8.dp))
-                    DeleteChoiceRow(
-                        "Delete from device",
-                        "Permanently deletes the file from device " +
-                            "storage and from Linkora.",
-                        danger = true,
-                    ) { showDelete = false; onDelete(true) }
+                    Spacer(Modifier.height(10.dp))
+                    HoldToConfirmButton(
+                        text = "Hold to delete from device",
+                        onConfirmed = { showDelete = false; onDelete(true) },
+                    )
                 }
             },
             confirmButton = {},

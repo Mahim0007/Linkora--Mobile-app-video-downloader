@@ -19,9 +19,15 @@ import org.schabi.newpipe.extractor.stream.VideoStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.net.URI
+import java.nio.ByteBuffer
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.min
 
 /**
@@ -37,6 +43,8 @@ object YouTubeFastExtractor {
 
     /** 3 MB Range chunks avoid YouTube's single-connection bandwidth throttling. */
     private const val CHUNK_BYTES = 3L * 1024L * 1024L
+    /** Safe parallel segment ceiling (3-4 keeps speed high without triggering HTTP 429). */
+    internal const val MAX_PARALLEL_CHUNKS = 4
     private const val PLAN_TTL_MS = 45L * 60L * 1000L
 
     private val VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{6,20}$")
@@ -643,6 +651,14 @@ object YouTubeFastExtractor {
             if (isCancelled()) throw IOException("Download cancelled.")
             onProgress(96f)
 
+            // Tip #3: try zero-subprocess Android MediaMuxer first (H.264/AAC MP4);
+            // automatically fall back to bundled libffmpeg.so for VP9/AV1/Opus or quirks.
+            if (NativeMuxer.muxMp4(videoTmp, audioTmp, outFile, isCancelled)) {
+                onProgress(100f)
+                return outFile
+            }
+            runCatching { outFile.delete() }
+
             if (audioTmp != null && audio != null) {
                 val copyMuxArgs = listOf(
                     "-y", "-hide_banner", "-loglevel", "error",
@@ -722,9 +738,43 @@ object YouTubeFastExtractor {
     }
 
     /**
-     * Downloads [streamUrl] into [destFile] using 3 MB HTTP `Range: bytes=start-end`
-     * requests over Linkora's shared [OkHttpClient]. Supports pause/resume via
-     * `<destFile>.part` and instant cancellation via [cancel].
+     * Shared entry point so [SocialFastExtractor] reuses the exact same parallel
+     * segmented Range downloader.
+     */
+    internal fun downloadDirectStream(
+        itemId: Long,
+        streamUrl: String,
+        expectedBytes: Long,
+        destFile: File,
+        isCancelled: () -> Boolean,
+        onProgress: (Float) -> Unit,
+    ) = downloadStreamChunked(itemId, streamUrl, expectedBytes, destFile, isCancelled, onProgress)
+
+    /**
+     * Pure segment planner (JVM unit-testable): partitions `[startOffset, totalBytes)`
+     * into fixed-size `[start, end]` inclusive HTTP `Range` segments.
+     */
+    internal fun buildByteSegments(
+        totalBytes: Long,
+        chunkSize: Long = CHUNK_BYTES,
+        startOffset: Long = 0L,
+    ): List<LongRange> {
+        if (totalBytes <= 0L || chunkSize <= 0L || startOffset >= totalBytes) return emptyList()
+        val segments = mutableListOf<LongRange>()
+        var cursor = startOffset.coerceAtLeast(0L)
+        while (cursor < totalBytes) {
+            val end = min(cursor + chunkSize - 1L, totalBytes - 1L)
+            segments += cursor..end
+            cursor = end + 1L
+        }
+        return segments
+    }
+
+    /**
+     * Tip #1: Parallel segmented HTTP `Range` downloader (`MAX_PARALLEL_CHUNKS = 4`)
+     * backed by positional `FileChannel.write(buffer, position)` — avoids YouTube's
+     * single-connection throttle while falling back automatically to sequential streaming
+     * if the CDN ignores `Range` (`200 OK`) or omits `Content-Length`.
      */
     private fun downloadStreamChunked(
         itemId: Long,
@@ -743,118 +793,161 @@ object YouTubeFastExtractor {
 
         val client = NewPipeDownloader.httpClient()
         val partFile = File(destFile.parentFile, destFile.name + ".part")
-        var offset = if (partFile.isFile) partFile.length() else 0L
-        var totalBytes = if (expectedBytes > 0L) expectedBytes else -1L
         val callsForItem = activeCalls.computeIfAbsent(itemId) {
             Collections.synchronizedSet(HashSet())
         }
 
-        val buf = ByteArray(32 * 1024)
+        // Probe first chunk (0..CHUNK_BYTES-1) to detect 206 Partial Content + total size.
+        val probeEnd = if (expectedBytes > 0L) min(CHUNK_BYTES - 1L, expectedBytes - 1L) else CHUNK_BYTES - 1L
+        var totalBytes = if (expectedBytes > 0L) expectedBytes else -1L
+        var useParallel = false
+        var firstChunkBytesWritten = 0L
 
-        while (totalBytes < 0L || offset < totalBytes) {
-            if (isCancelled() || Thread.currentThread().isInterrupted) {
-                throw IOException("Download cancelled.")
-            }
-
-            val end = if (totalBytes > 0L) {
-                min(offset + CHUNK_BYTES - 1L, totalBytes - 1L)
-            } else {
-                offset + CHUNK_BYTES - 1L
-            }
-            val expectedChunkLen = end - offset + 1L
-
-            var attempt = 0
-            var chunkDone = false
-            var reachedEof = false
-
-            while (!chunkDone) {
-                if (isCancelled() || Thread.currentThread().isInterrupted) {
-                    throw IOException("Download cancelled.")
+        val probeReq = Request.Builder()
+            .url(streamUrl)
+            .header("User-Agent", NewPipeDownloader.DEFAULT_USER_AGENT)
+            .header("Range", "bytes=0-$probeEnd")
+            .build()
+        val probeCall = client.newCall(probeReq)
+        callsForItem.add(probeCall)
+        try {
+            probeCall.execute().use { resp ->
+                val code = resp.code
+                if (code != 206 && code != 200) {
+                    throw StreamHttpException(code, "Stream HTTP $code")
                 }
-                val req = Request.Builder()
-                    .url(streamUrl)
-                    .header("User-Agent", NewPipeDownloader.DEFAULT_USER_AGENT)
-                    .header("Range", "bytes=$offset-$end")
-                    .build()
-
-                val call = client.newCall(req)
-                callsForItem.add(call)
-                try {
-                    call.execute().use { resp ->
-                        val code = resp.code
-                        if (code == 416 && offset > 0L) {
-                            totalBytes = offset
-                            chunkDone = true
-                            reachedEof = true
-                            return@use
-                        }
-                        if (code != 206 && code != 200) {
-                            if (code in 500..599 && attempt < 2) {
-                                throw IOException("Transient CDN error ($code)")
+                val body = resp.body ?: throw IOException("Empty stream body")
+                if (code == 206) {
+                    parseTotalFromContentRange(resp.header("Content-Range"))
+                        ?.takeIf { it > 0L }
+                        ?.let { totalBytes = it }
+                    val buf = ByteArray(32 * 1024)
+                    FileOutputStream(partFile, false).use { out ->
+                        val input = body.byteStream()
+                        while (true) {
+                            if (isCancelled() || Thread.currentThread().isInterrupted) {
+                                throw IOException("Download cancelled.")
                             }
-                            throw StreamHttpException(code, "Stream HTTP $code")
+                            val n = input.read(buf)
+                            if (n == -1) break
+                            out.write(buf, 0, n)
+                            firstChunkBytesWritten += n
+                            if (totalBytes > 0L) {
+                                onProgress((firstChunkBytesWritten.toFloat() * 100f / totalBytes.toFloat()).coerceIn(0f, 100f))
+                            }
                         }
-
-                        val body = resp.body ?: throw IOException("Empty stream body")
-
-                        if (code == 206) {
-                            parseTotalFromContentRange(resp.header("Content-Range"))
-                                ?.takeIf { it > 0L }
-                                ?.let { totalBytes = it }
-                        } else {
-                            // Server ignored Range and returned 200 OK for the whole file:
-                            // restart from byte 0 and read the entire stream in one pass.
-                            offset = 0L
-                            val len = body.contentLength()
-                            if (len > 0L) totalBytes = len
+                        out.flush()
+                    }
+                    useParallel = totalBytes > firstChunkBytesWritten
+                } else {
+                    // Server ignored Range (200 OK): stream sequentially in one pass.
+                    val len = body.contentLength()
+                    if (len > 0L) totalBytes = len
+                    val buf = ByteArray(32 * 1024)
+                    FileOutputStream(partFile, false).use { out ->
+                        val input = body.byteStream()
+                        while (true) {
+                            if (isCancelled() || Thread.currentThread().isInterrupted) {
+                                throw IOException("Download cancelled.")
+                            }
+                            val n = input.read(buf)
+                            if (n == -1) break
+                            out.write(buf, 0, n)
+                            firstChunkBytesWritten += n
+                            if (totalBytes > 0L) {
+                                onProgress((firstChunkBytesWritten.toFloat() * 100f / totalBytes.toFloat()).coerceIn(0f, 100f))
+                            }
                         }
+                        out.flush()
+                    }
+                }
+            }
+        } finally {
+            callsForItem.remove(probeCall)
+        }
 
-                        var chunkRead = 0L
-                        FileOutputStream(partFile, code == 206 && offset > 0L).use { out ->
-                            val input = body.byteStream()
+        if (useParallel && totalBytes > firstChunkBytesWritten) {
+            val remaining = buildByteSegments(totalBytes, CHUNK_BYTES, firstChunkBytesWritten)
+            val workers = min(MAX_PARALLEL_CHUNKS, remaining.size)
+            val writtenCounter = AtomicLong(firstChunkBytesWritten)
+            val firstError = AtomicReference<Throwable?>(null)
+            val raf = RandomAccessFile(partFile, "rw")
+            raf.setLength(totalBytes)
+            val channel = raf.channel
+            val pool = Executors.newFixedThreadPool(workers)
+            val latch = CountDownLatch(remaining.size)
+
+            try {
+                for (segment in remaining) {
+                    pool.execute {
+                        try {
+                            if (isCancelled() || firstError.get() != null) return@execute
+                            val segBuf = ByteArray(32 * 1024)
+                            var attempt = 0
                             while (true) {
-                                if (isCancelled() || Thread.currentThread().isInterrupted) {
-                                    throw IOException("Download cancelled.")
-                                }
-                                val n = input.read(buf)
-                                if (n == -1) break
-                                out.write(buf, 0, n)
-                                offset += n
-                                chunkRead += n
-                                if (totalBytes > 0L) {
-                                    onProgress(
-                                        (offset.toFloat() * 100f / totalBytes.toFloat())
-                                            .coerceIn(0f, 100f)
-                                    )
+                                if (isCancelled() || firstError.get() != null) return@execute
+                                val req = Request.Builder()
+                                    .url(streamUrl)
+                                    .header("User-Agent", NewPipeDownloader.DEFAULT_USER_AGENT)
+                                    .header("Range", "bytes=${segment.first}-${segment.last}")
+                                    .build()
+                                val call = client.newCall(req)
+                                callsForItem.add(call)
+                                try {
+                                    call.execute().use { resp ->
+                                        if (resp.code != 206) {
+                                            if (resp.code in 500..599 && attempt < 2) {
+                                                throw IOException("Transient CDN error (${resp.code})")
+                                            }
+                                            throw StreamHttpException(resp.code, "Segment HTTP ${resp.code}")
+                                        }
+                                        val body = resp.body ?: throw IOException("Empty segment body")
+                                        val input = body.byteStream()
+                                        var pos = segment.first
+                                        while (pos <= segment.last) {
+                                            if (isCancelled() || firstError.get() != null) {
+                                                throw IOException("Download cancelled.")
+                                            }
+                                            val n = input.read(segBuf)
+                                            if (n == -1) break
+                                            val bb = ByteBuffer.wrap(segBuf, 0, n)
+                                            while (bb.hasRemaining()) {
+                                                pos += channel.write(bb, pos)
+                                            }
+                                            val doneNow = writtenCounter.addAndGet(n.toLong())
+                                            onProgress((doneNow.toFloat() * 100f / totalBytes.toFloat()).coerceIn(0f, 100f))
+                                        }
+                                    }
+                                    break
+                                } catch (e: StreamHttpException) {
+                                    throw e
+                                } catch (e: IOException) {
+                                    if (isCancelled() || firstError.get() != null || attempt >= 2) throw e
+                                    attempt++
+                                    Thread.sleep(350L * attempt)
+                                } finally {
+                                    callsForItem.remove(call)
                                 }
                             }
-                            out.flush()
-                        }
-
-                        chunkDone = true
-                        if (code == 200 || chunkRead == 0L ||
-                            (totalBytes < 0L && chunkRead < expectedChunkLen)
-                        ) {
-                            reachedEof = true
+                        } catch (t: Throwable) {
+                            firstError.compareAndSet(null, t)
+                        } finally {
+                            latch.countDown()
                         }
                     }
-                } catch (e: StreamHttpException) {
-                    throw e
-                } catch (e: IOException) {
-                    if (isCancelled() || attempt >= 2) throw e
-                    attempt++
-                    try {
-                        Thread.sleep(400L * attempt)
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        throw IOException("Download cancelled.")
-                    }
-                } finally {
-                    callsForItem.remove(call)
                 }
+                latch.await()
+            } finally {
+                pool.shutdownNow()
+                runCatching { channel.force(false) }
+                runCatching { channel.close() }
+                runCatching { raf.close() }
             }
 
-            if (reachedEof) break
+            firstError.get()?.let { err ->
+                runCatching { partFile.delete() }
+                throw err
+            }
         }
 
         if (isCancelled()) throw IOException("Download cancelled.")

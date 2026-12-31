@@ -26,6 +26,7 @@
         android:name=".LinkoraApp"
         android:extractNativeLibs="true"
         android:allowBackup="true"
+        android:enableOnBackInvokedCallback="true"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@drawable/ic_launcher"

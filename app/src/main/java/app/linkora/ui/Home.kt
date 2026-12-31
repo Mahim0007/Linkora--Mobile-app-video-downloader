@@ -468,7 +468,9 @@ fun HomeScreen(
     }
 
     LazyColumn(
-        Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 18.dp),
+        Modifier.fillMaxSize().background(c.canvas)
+            .ambientGlow(c.accent, alpha = 0.08f)
+            .padding(horizontal = 18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
@@ -1531,11 +1533,9 @@ private fun LoadingCard(
                 Text(state.previewAuthor, color = c.secondaryInk, fontSize = 13.sp)
             }
         } else {
-            Box(Modifier.fillMaxWidth(0.8f).height(16.dp)
-                .clip(RoundedCornerShape(8.dp)).background(c.raised))
+            SkeletonShimmerBox(Modifier.fillMaxWidth(0.8f).height(16.dp), corner = 8)
             Spacer(Modifier.height(8.dp))
-            Box(Modifier.fillMaxWidth(0.5f).height(14.dp)
-                .clip(RoundedCornerShape(7.dp)).background(c.raised))
+            SkeletonShimmerBox(Modifier.fillMaxWidth(0.5f).height(14.dp), corner = 7)
         }
         Spacer(Modifier.height(16.dp))
         Text("Resolving streams", color = c.ink, fontWeight = FontWeight.Bold,
@@ -1596,7 +1596,9 @@ private fun ErrorCard(
         else -> c.accent
     }
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(c.surface)
+        Modifier.fillMaxWidth()
+            .shakeOnError(kind.name + message)
+            .clip(RoundedCornerShape(22.dp)).background(c.surface)
             .border(1.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
             .padding(20.dp),
     ) {
