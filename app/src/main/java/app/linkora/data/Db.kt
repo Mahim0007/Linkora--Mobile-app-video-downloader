@@ -68,6 +68,43 @@ class Db(context: Context) : SQLiteOpenHelper(context, "linkora.db", null, 4) {
         return writableDatabase.insert("downloads", null, v)
     }
 
+    /**
+     * Restore history from the reinstall backup (Backup.kt), keeping
+     * the original ids so file names / favorites line up. Rows whose
+     * id already exists are skipped, so a restore can never duplicate
+     * or overwrite live history. One transaction: all or nothing.
+     */
+    fun restoreAll(items: List<DownloadItem>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            items.forEach { item ->
+                val v = ContentValues().apply {
+                    if (item.id > 0) put("id", item.id)
+                    put("url", item.url); put("title", item.title)
+                    put("author", item.author)
+                    put("platform", item.platform.name); put("kind", item.kind.name)
+                    put("format_label", item.formatLabel); put("ext", item.ext)
+                    put("thumb", item.thumbnailUrl); put("total", item.totalBytes)
+                    put("downloaded", item.downloadedBytes)
+                    put("state", item.state.name)
+                    put("file_path", item.filePath)
+                    put("created_at", item.createdAt)
+                    put("error", item.error)
+                    put("favorite", if (item.favorite) 1 else 0)
+                    put("format_id", item.formatId)
+                    put("save_to_gallery", if (item.saveToGallery) 1 else 0)
+                }
+                db.insertWithOnConflict(
+                    "downloads", null, v, SQLiteDatabase.CONFLICT_IGNORE,
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun updateProgress(id: Long, downloaded: Long, total: Long, state: DownloadState, error: String? = null) {
         val v = ContentValues().apply {
             put("downloaded", downloaded)
@@ -83,6 +120,13 @@ class Db(context: Context) : SQLiteOpenHelper(context, "linkora.db", null, 4) {
             put("file_path", path); put("total", total); put("downloaded", total)
             put("state", DownloadState.DONE.name)
         }
+        writableDatabase.update("downloads", v, "id=?", arrayOf(id.toString()))
+    }
+
+    /** Thumbnail for a download restored from Download/Linkora
+     *  after a reinstall (generated from the file itself). */
+    fun updateThumbnail(id: Long, thumbnailUrl: String) {
+        val v = ContentValues().apply { put("thumb", thumbnailUrl) }
         writableDatabase.update("downloads", v, "id=?", arrayOf(id.toString()))
     }
 
