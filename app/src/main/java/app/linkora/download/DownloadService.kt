@@ -56,6 +56,11 @@ class DownloadService : Service() {
                 if (active.isEmpty()) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
+                } else if (!(application as LinkoraApp).prefs.queueAlerts) {
+                    // Queue alerts off: keep only the minimal FGS
+                    // notification (required by Android), no progress updates.
+                    val nm = getSystemService(NotificationManager::class.java)
+                    nm.notify(NOTIF_ID, buildNotification("Downloading in background", 0, 0, false))
                 } else {
                     val current = active.firstOrNull { it.state == DownloadState.DOWNLOADING }
                     val pct = ((current?.progress ?: 0f) * 100).toInt()
@@ -120,14 +125,10 @@ class DownloadService : Service() {
 
         fun start(context: Context) {
             val intent = Intent(context, DownloadService::class.java)
-            // Android 12+ throws ForegroundServiceStartNotAllowedException if
-            // invoked while backgrounded; downloads still run in-process.
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
             }
         }
 
