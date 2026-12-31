@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -251,12 +252,16 @@ fun LogoMark(size: Int = 34) {
 }
 
 @Composable
-fun Wordmark() {
+fun Wordmark(modifier: Modifier = Modifier) {
     val c = LocalLinkoraColors.current
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         LogoMark(34)
         Spacer(Modifier.width(10.dp))
-        Text("Linkora", color = c.ink, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+        Text(
+            "Linkora", color = c.ink, fontSize = 21.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -623,8 +628,10 @@ fun PrimaryButton(
 ) {
     val c = LocalLinkoraColors.current
     Box(
-        Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(16.dp))
+        Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(16.dp))
             .background(if (enabled) c.accent else c.subtle)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
             .clickable(enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
@@ -634,7 +641,11 @@ fun PrimaryButton(
                     modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
             }
-            Text(text, color = c.onAccent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text, color = c.onAccent, fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -644,8 +655,10 @@ fun PrimaryButton(
 fun WhiteButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
     val c = LocalLinkoraColors.current
     Box(
-        Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(16.dp))
+        Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(16.dp))
             .background(if (enabled) c.ink else c.subtle)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
             .clickable(enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
@@ -653,7 +666,11 @@ fun WhiteButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
             Icon(Icons.Filled.Download, null, tint = c.canvas,
                 modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
-            Text(text, color = c.canvas, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text, color = c.canvas, fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -666,7 +683,12 @@ fun SectionTitle(text: String, action: String? = null, actionColor: Color? = nul
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, color = c.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Text(
+            text, color = c.ink, fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
         if (action != null) {
             Text(action, color = actionColor ?: c.secondaryInk, fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
