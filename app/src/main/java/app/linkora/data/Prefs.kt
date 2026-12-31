@@ -48,6 +48,20 @@ class Prefs(context: Context) {
         get() = sp.getString("audio", "MP3 320k")!!
         set(v) = sp.edit().putString("audio", v).apply()
 
+    companion object {
+        /** Every default the user can pick in Settings. Video values
+         *  are heights (quick save picks that height, or the closest
+         *  available below it); audio values map to engine formatIds
+         *  mp3-320/192/128/64 and m4a. */
+        val VIDEO_QUALITY_OPTIONS = listOf(
+            "2160p MP4", "1440p MP4", "1080p MP4", "720p MP4",
+            "480p MP4", "360p MP4", "240p MP4", "144p MP4",
+        )
+        val AUDIO_FORMAT_OPTIONS = listOf(
+            "MP3 320k", "MP3 192k", "MP3 128k", "MP3 64k", "M4A Original",
+        )
+    }
+
     var notifyComplete: Boolean
         get() = sp.getBoolean("notify", true)
         set(v) = sp.edit().putBoolean("notify", v).apply()
