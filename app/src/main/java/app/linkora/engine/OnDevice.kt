@@ -101,11 +101,73 @@ object OnDevice {
         }.getOrNull()
     }
 
+    /**
+     * Self-heal for the extracted engine payload.
+     *
+     * youtubedl-android unzips libpython.zip.so / libffmpeg.zip.so into
+     * noBackupFilesDir/youtubedl-android/packages/{python,ffmpeg} once,
+     * then trusts a SharedPreferences flag ("pythonLibVersion" = zip
+     * length) forever. If that extraction is ever partial or missing
+     * (app killed mid-unzip, storage full, backup/restore bringing the
+     * prefs back without the no-backup files), init() skips re-extract
+     * and every fetch dies with:
+     *   CANNOT LINK EXECUTABLE libpython.so:
+     *   library "libandroid-support.so" not found
+     * (libandroid-support.so lives inside the zip payload, not in the
+     * APK's lib/ folder - verified in the v1.3.3 APK.) Detect the
+     * broken payload BEFORE the library singleton initialises, wipe
+     * it and clear its version flag so init() extracts it fresh.
+     */
+    private fun healExtractedPackages(context: Context) {
+        runCatching {
+            val packages = File(
+                context.noBackupFilesDir, "youtubedl-android/packages"
+            )
+            val prefs = context.getSharedPreferences(
+                "youtubedl-android", Context.MODE_PRIVATE
+            )
+            // Sentinel real (non-symlink) files from each payload.
+            val pythonLib = File(packages, "python/usr/lib/libandroid-support.so")
+            if (packages.exists() && pythonLib.length() < 1000L) {
+                File(packages, "python").deleteRecursively()
+                prefs.edit().remove("pythonLibVersion").apply()
+            }
+            val ffmpegLib = File(packages, "ffmpeg/usr/lib/libass.so")
+            if (packages.exists() && ffmpegLib.length() < 1000L) {
+                File(packages, "ffmpeg").deleteRecursively()
+                prefs.edit().remove("ffmpegLibVersion").apply()
+            }
+        }
+    }
+
+    /**
+     * A link error at exec time means the payload broke after init;
+     * the library singleton will not re-extract in this process, so
+     * reset everything and let the next launch heal via
+     * [healExtractedPackages].
+     */
+    private fun resetEngineForNextLaunch(context: Context) {
+        runCatching {
+            File(context.noBackupFilesDir, "youtubedl-android/packages")
+                .deleteRecursively()
+            context.getSharedPreferences("youtubedl-android", Context.MODE_PRIVATE)
+                .edit().clear().apply()
+        }
+    }
+
+    private fun isLinkError(message: String?): Boolean {
+        val lower = message.orEmpty().lowercase()
+        return "cannot link executable" in lower ||
+            "libandroid-support" in lower ||
+            "library \"" in lower && "not found" in lower
+    }
+
     /** Lazy, thread-safe init. Call off the main thread. */
     fun ensureInit(context: Context): Boolean {
         if (ready) return true
         synchronized(lock) {
             if (ready) return true
+            healExtractedPackages(context.applicationContext)
             return try {
                 YoutubeDL.getInstance().init(context.applicationContext)
                 FFmpeg.getInstance().init(context.applicationContext)
@@ -164,6 +226,14 @@ object OnDevice {
         val response = try {
             YoutubeDL.getInstance().execute(request)
         } catch (e: Exception) {
+            if (isLinkError(e.message)) {
+                resetEngineForNextLaunch(context.applicationContext)
+                throw EngineFailure(
+                    e.message.orEmpty(),
+                    "The download engine files were damaged and have been " +
+                        "reset. Close Linkora completely and open it again."
+                )
+            }
             throw EngineFailure(e.message.orEmpty(), cleanError(e.message))
         }
         val out = response.out?.trim().orEmpty()
@@ -197,6 +267,9 @@ object OnDevice {
                 "The platform changed something and extraction failed. Try again shortly."
             "timed out" in lower || "timeout" in lower || "network" in lower ->
                 "Network problem. Check your connection and try again."
+            "cannot link executable" in lower || "libandroid-support" in lower ->
+                "The download engine files were damaged. Close Linkora " +
+                    "completely and open it again."
             "unsupported url" in lower -> "This link is not supported."
             else -> m.lineSequence().lastOrNull { it.isNotBlank() }
                 ?.take(220) ?: "Download failed. Try again."
@@ -523,6 +596,13 @@ object OnDevice {
                 onProgress(progress.coerceIn(0f, 100f))
             }
         } catch (e: Exception) {
+            if (isLinkError(e.message)) {
+                resetEngineForNextLaunch(context.applicationContext)
+                throw IOException(
+                    "The download engine files were damaged and have been " +
+                        "reset. Close Linkora completely and open it again."
+                )
+            }
             throw IOException(cleanError(e.message))
         } finally {
             infoFile?.delete()
