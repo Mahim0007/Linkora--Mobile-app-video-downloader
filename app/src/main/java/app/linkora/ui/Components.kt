@@ -176,24 +176,139 @@ fun displayFormat(item: DownloadItem): String {
     return if (height != null) "${height}p $ext" else ext
 }
 
+/**
+ * Brand glyph drawn with Canvas (no binary assets can be pushed):
+ * YouTube play button, Instagram camera, Facebook "f", X, Reddit alien.
+ */
+@Composable
+fun PlatformGlyph(platform: Platform, size: Int = 20) {
+    Canvas(Modifier.size(size.dp)) {
+        val w = this.size.width
+        val h = this.size.height
+        when (platform) {
+            Platform.YOUTUBE -> {
+                drawRoundRect(
+                    color = Color(0xFFFF0000),
+                    topLeft = Offset(w * 0.02f, h * 0.14f),
+                    size = Size(w * 0.96f, h * 0.72f),
+                    cornerRadius = CornerRadius(w * 0.22f, w * 0.22f),
+                )
+                val tri = Path().apply {
+                    moveTo(w * 0.42f, h * 0.34f)
+                    lineTo(w * 0.42f, h * 0.66f)
+                    lineTo(w * 0.68f, h * 0.50f)
+                    close()
+                }
+                drawPath(tri, Color.White)
+            }
+            Platform.INSTAGRAM -> {
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        listOf(Color(0xFF833AB4), Color(0xFFFD1D1D), Color(0xFFFCAF45)),
+                        start = Offset(0f, h), end = Offset(w, 0f),
+                    ),
+                    topLeft = Offset(w * 0.04f, h * 0.04f),
+                    size = Size(w * 0.92f, h * 0.92f),
+                    cornerRadius = CornerRadius(w * 0.28f, w * 0.28f),
+                )
+                val sw = w * 0.09f
+                drawRoundRect(
+                    color = Color.White,
+                    topLeft = Offset(w * 0.22f, h * 0.22f),
+                    size = Size(w * 0.56f, h * 0.56f),
+                    cornerRadius = CornerRadius(w * 0.18f, w * 0.18f),
+                    style = Stroke(width = sw),
+                )
+                drawCircle(
+                    color = Color.White, radius = w * 0.15f,
+                    center = Offset(w * 0.5f, h * 0.5f), style = Stroke(width = sw),
+                )
+                drawCircle(Color.White, radius = w * 0.055f, center = Offset(w * 0.68f, h * 0.32f))
+            }
+            Platform.FACEBOOK -> {
+                drawCircle(Color(0xFF1877F2), radius = w * 0.48f, center = Offset(w * 0.5f, h * 0.5f))
+                // White lowercase "f": stem, top hook, crossbar.
+                val f = Path().apply {
+                    moveTo(w * 0.58f, h * 0.92f)
+                    lineTo(w * 0.58f, h * 0.52f)
+                    lineTo(w * 0.72f, h * 0.52f)
+                    lineTo(w * 0.74f, h * 0.38f)
+                    lineTo(w * 0.58f, h * 0.38f)
+                    lineTo(w * 0.58f, h * 0.32f)
+                    quadraticTo(w * 0.58f, h * 0.24f, w * 0.68f, h * 0.24f)
+                    lineTo(w * 0.78f, h * 0.24f)
+                    lineTo(w * 0.78f, h * 0.12f)
+                    lineTo(w * 0.64f, h * 0.12f)
+                    quadraticTo(w * 0.42f, h * 0.12f, w * 0.42f, h * 0.34f)
+                    lineTo(w * 0.42f, h * 0.38f)
+                    lineTo(w * 0.30f, h * 0.38f)
+                    lineTo(w * 0.30f, h * 0.52f)
+                    lineTo(w * 0.42f, h * 0.52f)
+                    lineTo(w * 0.42f, h * 0.92f)
+                    close()
+                }
+                drawPath(f, Color.White)
+            }
+            Platform.X -> {
+                drawRoundRect(
+                    color = Color(0xFF000000),
+                    topLeft = Offset(w * 0.04f, h * 0.04f),
+                    size = Size(w * 0.92f, h * 0.92f),
+                    cornerRadius = CornerRadius(w * 0.24f, w * 0.24f),
+                )
+                val sw = w * 0.13f
+                drawLine(Color.White, Offset(w * 0.28f, h * 0.26f), Offset(w * 0.72f, h * 0.74f), sw, StrokeCap.Round)
+                drawLine(Color.White, Offset(w * 0.72f, h * 0.26f), Offset(w * 0.28f, h * 0.74f), sw, StrokeCap.Round)
+            }
+            Platform.REDDIT -> {
+                drawCircle(Color(0xFFFF4500), radius = w * 0.48f, center = Offset(w * 0.5f, h * 0.5f))
+                // Antenna + tip.
+                drawLine(Color.White, Offset(w * 0.52f, h * 0.34f), Offset(w * 0.72f, h * 0.20f), w * 0.07f, StrokeCap.Round)
+                drawCircle(Color.White, radius = w * 0.09f, center = Offset(w * 0.76f, h * 0.18f))
+                // Ears.
+                drawCircle(Color.White, radius = w * 0.11f, center = Offset(w * 0.20f, h * 0.52f))
+                drawCircle(Color.White, radius = w * 0.11f, center = Offset(w * 0.80f, h * 0.52f))
+                // Head.
+                drawOval(
+                    color = Color.White,
+                    topLeft = Offset(w * 0.20f, h * 0.34f),
+                    size = Size(w * 0.60f, h * 0.46f),
+                )
+                // Eyes + smile.
+                drawCircle(Color(0xFFFF4500), radius = w * 0.065f, center = Offset(w * 0.38f, h * 0.55f))
+                drawCircle(Color(0xFFFF4500), radius = w * 0.065f, center = Offset(w * 0.62f, h * 0.55f))
+                drawArc(
+                    color = Color(0xFFFF4500), startAngle = 20f, sweepAngle = 140f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.36f, h * 0.52f),
+                    size = Size(w * 0.28f, h * 0.22f),
+                    style = Stroke(width = w * 0.06f, cap = StrokeCap.Round),
+                )
+            }
+            Platform.UNKNOWN -> {
+                drawCircle(Color.Gray, radius = w * 0.42f, center = Offset(w * 0.5f, h * 0.5f))
+            }
+        }
+    }
+}
+
 @Composable
 fun PlatformBadge(platform: Platform, compact: Boolean = false) {
     val color = platformColor(platform)
-    val label = when (platform) {
-        Platform.YOUTUBE -> if (compact) "YT" else "YouTube"
-        Platform.INSTAGRAM -> if (compact) "IG" else "Instagram"
-        Platform.FACEBOOK -> if (compact) "FB" else "Facebook"
-        else -> platform.label
-    }
     Row(
-        Modifier.clip(RoundedCornerShape(9.dp))
-            .background(color.copy(alpha = 0.16f))
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+        Modifier.clip(RoundedCornerShape(11.dp))
+            .background(color.copy(alpha = 0.13f))
+            .border(1.dp, color.copy(alpha = 0.28f), RoundedCornerShape(11.dp))
+            .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(7.dp).clip(CircleShape).background(color))
+        PlatformGlyph(platform, size = if (compact) 18 else 20)
         Spacer(Modifier.width(6.dp))
-        Text(label, color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text(
+            platform.label, color = color,
+            fontSize = if (compact) 12.sp else 12.5.sp,
+            fontWeight = FontWeight.Bold, maxLines = 1,
+        )
     }
 }
 
