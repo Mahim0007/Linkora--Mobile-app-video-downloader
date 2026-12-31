@@ -1,11 +1,14 @@
 package app.linkora
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -67,6 +70,7 @@ import app.linkora.data.MediaKind
 import app.linkora.data.Platform
 import app.linkora.download.DownloadService
 import app.linkora.net.ResolveResult
+import app.linkora.player.VideoPip
 import app.linkora.theme.LinkoraTheme
 import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.ThemeMode
@@ -105,6 +109,16 @@ class MainActivity : ComponentActivity() {
     private val notifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
+    // Play/pause button inside the PiP mini-player window.
+    private val pipActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == VideoPip.ACTION_TOGGLE) {
+                VideoPip.togglePlayPause()
+                VideoPip.updateParams(this@MainActivity)
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         sharedLink = extractSharedLink(intent)
@@ -117,6 +131,11 @@ class MainActivity : ComponentActivity() {
         ) {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        ContextCompat.registerReceiver(
+            this, pipActionReceiver,
+            IntentFilter(VideoPip.ACTION_TOGGLE),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         val app = application as LinkoraApp
         setContent {
             // Safe-area padding lives in LinkoraRoot so video
@@ -127,6 +146,39 @@ class MainActivity : ComponentActivity() {
                 onLibraryOpened = { openLibrary = false },
             )
         }
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(pipActionReceiver) }
+        super.onDestroy()
+    }
+
+    // Leaving the app (Home, app switch, another app) while a
+    // video plays: shrink into the floating PiP mini-player
+    // instead of pausing, like YouTube Premium. Params also
+    // carry autoEnterEnabled on Android 12+ for the smooth Home
+    // gesture; entering here as well covers paths auto-enter
+    // does not (notification tap into another app, recents on
+    // some OEM skins) and is a no-op if PiP already started.
+    // If PiP is unavailable/disabled, enter() returns false and
+    // the player lifecycle observer pauses as before.
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        VideoPip.enter(this)
+    }
+
+    // PiP entered: Compose switches to video-only. Tapping the
+    // PiP window expands back here with inPip=false and the full
+    // player UI returns, playback uninterrupted. Dismissing the
+    // PiP window also lands here, then onStop pauses the video.
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(
+            isInPictureInPictureMode, newConfig)
+        VideoPip.onModeChanged(isInPictureInPictureMode)
+        if (!isInPictureInPictureMode) VideoPip.updateParams(this)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -442,7 +494,7 @@ private fun LinkoraRoot(
         val screenSlidePx = with(LocalDensity.current) { 56.dp.toPx() }
         Box(
             Modifier.fillMaxSize().then(
-                if (playerFullscreen) Modifier
+                if (playerFullscreen || VideoPip.inPip) Modifier
                 else Modifier.statusBarsPadding().navigationBarsPadding()
                     .imePadding()
             ).graphicsLayer {
@@ -601,11 +653,11 @@ private fun LinkoraRoot(
                 },
             )
             Screen.MAIN -> Scaffold(
-                containerColor = if (playerFullscreen) Color.Black else c.canvas,
+                containerColor = if (playerFullscreen || VideoPip.inPip) Color.Black else c.canvas,
                 bottomBar = {
                     // Hidden while typing so it doesn't float above
                     // the keyboard and eat form space.
-                    if (!playerFullscreen && !imeVisible) BottomNav(tab) { tab = it }
+                    if (!playerFullscreen && !imeVisible && !VideoPip.inPip) BottomNav(tab) { tab = it }
                 },
             ) { padding ->
                 val slidePx = with(LocalDensity.current) { 48.dp.toPx() }
@@ -749,7 +801,7 @@ private fun LinkoraRoot(
             }
         }
 
-        updateInfo?.let { info ->
+        if (!VideoPip.inPip) updateInfo?.let { info ->
             AlertDialog(
                 onDismissRequest = { if (updateProgress == null) updateInfo = null },
                 title = { Text("Update available · v${info.versionName}") },
