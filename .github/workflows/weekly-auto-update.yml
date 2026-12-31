@@ -1,7 +1,7 @@
 name: Weekly Auto Engine Update
 on:
   schedule:
-    # Every Sunday at 04:00 UTC (10:00 AM BST) — 4 times a month
+    # Every Sunday at 04:00 UTC (10:00 AM BST) - 4 times a month
     - cron: '0 4 * * 0'
   workflow_dispatch:
 
@@ -47,9 +47,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-              BODY="$(python3 -c 'import json; d=json.load(open("update.json")); print("\n".join("- **" + x["name"] + "** " + x["from"] + " -> " + x["to"] + ": " + x["reason"] for x in d["incompatible"]))')"
-              gh issue list --state open --search "Manual engine upgrade required" --json number --jq 'length' | grep -q '^0$' && \
-              gh issue create --title "Manual engine upgrade required" --body "Skipped incompatible auto-update(s):\n$BODY" || true
+          BODY="$(python3 -c 'import json; d=json.load(open("update.json")); print("\n".join("- **" + x["name"] + "** " + x["from"] + " -> " + x["to"] + ": " + x["reason"] for x in d["incompatible"]))')"
+          gh issue list --state open --search "Manual engine upgrade required" --json number --jq 'length' | grep -q '^0$' && \
+          gh issue create --title "Manual engine upgrade required" --body "Skipped incompatible auto-update(s):\n$BODY" || true
 
       - name: Stop if no compatible updates
         if: steps.check.outputs.has_updates != 'true'
@@ -106,10 +106,7 @@ jobs:
             adb shell monkey -p app.linkora -c android.intent.category.LAUNCHER 1
             sleep 30
             adb shell pidof app.linkora
-            if adb logcat -d | grep -qE "FATAL EXCEPTION|ExceptionInInitializerError|NoSuchMethodError"; then
-              adb logcat -d | tail -200
-              exit 1
-            fi
+            if adb logcat -d | grep -qE "FATAL EXCEPTION|ExceptionInInitializerError|NoSuchMethodError"; then adb logcat -d | tail -200; exit 1; fi
             echo "All 4 safety gates passed!"
 
       - name: Open PR, Auto-Merge, and Publish Signed Release (after all gates pass)
@@ -125,11 +122,11 @@ jobs:
           git checkout -b "$BRANCH"
           git add app/build.gradle.kts
           git commit -m "chore(engine): auto-update $SUMMARY (v${VER})"
-          git push -u origin "$BRANCH"
+          git push -f -u origin "$BRANCH"
           PR_URL="$(gh pr create --base main --head "$BRANCH" --title "chore(engine): auto-update $SUMMARY (v${VER})" --body "Automated weekly engine update. Passed all 4 safety gates (unit tests, R8 release build, APK size check, emulator crash check).")"
           gh pr merge "$PR_URL" --squash --delete-branch
           git fetch origin main
-          git checkout main
+          git checkout -B main origin/main
           git tag -a "v${VER}" -m "Automated engine update v${VER}: $SUMMARY"
           git push origin "v${VER}"
           cp /tmp/linkora-arm64-release.apk ./app-release.apk
