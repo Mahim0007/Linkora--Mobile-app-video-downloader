@@ -1,0 +1,138 @@
+name: Weekly Auto Engine Update
+on:
+  schedule:
+    # Every Sunday at 04:00 UTC (10:00 AM BST) — 4 times a month
+    - cron: '0 4 * * 0'
+  workflow_dispatch:
+
+concurrency:
+  group: weekly-auto-update
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  check-and-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Check compatible stable engine updates
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/check_engine_updates.py --apply > update.json
+          cat update.json
+          echo "has_updates=$(python3 -c 'import json;print(str(json.load(open("update.json"))["has_updates"]).lower())')" >> "$GITHUB_OUTPUT"
+          echo "has_incompat=$(python3 -c 'import json;print(str(bool(json.load(open("update.json"))["incompatible"])).lower())')" >> "$GITHUB_OUTPUT"
+
+      - name: Notify if upstream requires manual Gradle/Kotlin upgrade
+        if: steps.check.outputs.has_incompat == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BODY="$(python3 -c 'import json;d=json.load(open("update.json"));print("\n".join(f"- **{x[\"name\"]}** {x[\"from\"]} -> {x[\"to\"]}: {x[\"reason\"]}" for x in d["incompatible"]))')"
+          gh issue list --state open --search "Manual engine upgrade required" --json number --jq 'length' | grep -q '^0$' && \
+            gh issue create --title "Manual engine upgrade required" --body "Skipped incompatible auto-update(s):\n$BODY" || true
+
+      - name: Stop if no compatible updates
+        if: steps.check.outputs.has_updates != 'true'
+        run: echo "Engines are up to date."
+
+      - name: Safety Gate 1 & 2 - Unit Tests + Debug & R8 Release Build (arm64-v8a)
+        if: steps.check.outputs.has_updates == 'true'
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: linkora
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > /tmp/linkora-release.jks
+          export KEYSTORE_PATH=/tmp/linkora-release.jks
+          curl -fsSL -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v8.9.0/gradle/wrapper/gradle-wrapper.jar
+          bash gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk /tmp/linkora-arm64-release.apk
+
+      - name: Safety Gate 4 - APK Size Sanity Check (30 MB - 80 MB)
+        if: steps.check.outputs.has_updates == 'true'
+        run: |
+          SIZE=$(stat -c%s /tmp/linkora-arm64-release.apk)
+          echo "Release APK size: $SIZE bytes"
+          test "$SIZE" -ge 30000000 -a "$SIZE" -le 80000000
+
+      - name: Build x86_64 release APK for Emulator Gate
+        if: steps.check.outputs.has_updates == 'true'
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: linkora
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > /tmp/linkora-release.jks
+          export KEYSTORE_PATH=/tmp/linkora-release.jks
+          bash gradlew :app:assembleRelease -PtestAbi=x86_64 --no-daemon
+
+      - name: Enable KVM
+        if: steps.check.outputs.has_updates == 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Safety Gate 3 - Real Emulator Launch & Crash Check
+        if: steps.check.outputs.has_updates == 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_6
+          script: |
+            adb install -r app/build/outputs/apk/release/app-release.apk
+            adb logcat -c
+            adb shell monkey -p app.linkora -c android.intent.category.LAUNCHER 1
+            sleep 30
+            adb shell pidof app.linkora
+            if adb logcat -d | grep -qE "FATAL EXCEPTION|ExceptionInInitializerError|NoSuchMethodError"; then
+              adb logcat -d | tail -200
+              exit 1
+            fi
+            echo "All 4 safety gates passed!"
+
+      - name: Open PR, Auto-Merge, and Publish Signed Release (after all gates pass)
+        if: steps.check.outputs.has_updates == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="$(python3 -c 'import json;print(json.load(open("update.json"))["new_version_name"])')"
+          SUMMARY="$(python3 -c 'import json;print(json.load(open("update.json"))["summary"])')"
+          BRANCH="auto-deps/v${VER}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add app/build.gradle.kts
+          git commit -m "chore(engine): auto-update $SUMMARY (v${VER})"
+          git push -u origin "$BRANCH"
+          PR_URL="$(gh pr create --base main --head "$BRANCH" --title "chore(engine): auto-update $SUMMARY (v${VER})" --body "Automated weekly engine update. Passed all 4 safety gates (unit tests, R8 release build, APK size check, emulator crash check).")"
+          gh pr merge "$PR_URL" --squash --delete-branch
+          git fetch origin main
+          git checkout main
+          git tag -a "v${VER}" -m "Automated engine update v${VER}: $SUMMARY"
+          git push origin "v${VER}"
+          cp /tmp/linkora-arm64-release.apk ./app-release.apk
+          gh release create "v${VER}" ./app-release.apk \
+            --title "Linkora v${VER}" \
+            --notes "Automated weekly engine update: ${SUMMARY}. Passed unit tests, R8 release build, APK size sanity check, and Android emulator crash test."
