@@ -1,5 +1,8 @@
 package app.linkora.theme
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
@@ -8,7 +11,8 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
@@ -121,9 +125,43 @@ private val LinkoraTypography: Typography = Typography().let { base ->
     )
 }
 
-val LocalLinkoraColors = staticCompositionLocalOf { DarkColors }
+// compositionLocalOf (not static): during the dark<->light animation the
+// value changes every frame, and only composables that actually read the
+// colors should recompose — not the whole tree.
+val LocalLinkoraColors = compositionLocalOf { DarkColors }
 
 enum class ThemeMode { DARK, LIGHT, SYSTEM }
+
+/**
+ * Smooth dark<->light transition: every design-token color animates to
+ * its target over ~500ms instead of snapping, so toggling the theme in
+ * the Home header or Settings cross-fades the whole app. On first
+ * composition animateColorAsState starts at the target, so app launch
+ * shows no animation. isDark flips immediately (it drives icon/branch
+ * choices, not a color).
+ */
+@Composable
+private fun animatedLinkoraColors(target: LinkoraColors): LinkoraColors {
+    val spec = tween<Color>(durationMillis = 500, easing = FastOutSlowInEasing)
+    val canvas by animateColorAsState(target.canvas, spec, label = "canvas")
+    val surface by animateColorAsState(target.surface, spec, label = "surface")
+    val raised by animateColorAsState(target.raised, spec, label = "raised")
+    val subtle by animateColorAsState(target.subtle, spec, label = "subtle")
+    val ink by animateColorAsState(target.ink, spec, label = "ink")
+    val secondaryInk by animateColorAsState(target.secondaryInk, spec, label = "secondaryInk")
+    val mutedInk by animateColorAsState(target.mutedInk, spec, label = "mutedInk")
+    val accent by animateColorAsState(target.accent, spec, label = "accent")
+    val accentSoft by animateColorAsState(target.accentSoft, spec, label = "accentSoft")
+    val success by animateColorAsState(target.success, spec, label = "success")
+    val onAccent by animateColorAsState(target.onAccent, spec, label = "onAccent")
+    val border by animateColorAsState(target.border, spec, label = "border")
+    return LinkoraColors(
+        canvas = canvas, surface = surface, raised = raised, subtle = subtle,
+        ink = ink, secondaryInk = secondaryInk, mutedInk = mutedInk,
+        accent = accent, accentSoft = accentSoft, success = success,
+        onAccent = onAccent, border = border, isDark = target.isDark,
+    )
+}
 
 @Composable
 fun LinkoraTheme(mode: ThemeMode, content: @Composable () -> Unit) {
@@ -132,7 +170,9 @@ fun LinkoraTheme(mode: ThemeMode, content: @Composable () -> Unit) {
         ThemeMode.LIGHT -> false
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
     }
-    val colors = if (dark) DarkColors else LightColors
+    // Animated token colors; the Material scheme below is built from the
+    // same animated values so Material components cross-fade too.
+    val colors = animatedLinkoraColors(if (dark) DarkColors else LightColors)
     val scheme = if (dark) darkColorScheme(
         primary = colors.accent, background = colors.canvas,
         surface = colors.surface, onBackground = colors.ink, onSurface = colors.ink,
