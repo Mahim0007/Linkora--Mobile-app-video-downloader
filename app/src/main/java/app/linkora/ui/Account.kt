@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -117,10 +118,15 @@ fun AuthScreen(
         email.trim().contains("@") && password.length >= 10
     }
 
-    LazyColumn(
-        Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 22.dp),
+    // Scrollable column (not one giant LazyColumn item) + imePadding:
+    // when the keyboard opens the form shrinks above it and Compose
+    // scrolls the focused field into view instead of hiding it
+    // behind the keyboard.
+    Column(
+        Modifier.fillMaxSize().background(c.canvas).imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 22.dp),
     ) {
-        item {
             Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = c.ink,
@@ -302,7 +308,6 @@ fun AuthScreen(
                 color = c.mutedInk, fontSize = 13.sp,
             )
             Spacer(Modifier.height(30.dp))
-        }
     }
 
     if (showForgot) {
