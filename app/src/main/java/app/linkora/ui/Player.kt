@@ -102,6 +102,7 @@ import androidx.media3.ui.PlayerView
 import app.linkora.data.DownloadItem
 import app.linkora.data.MediaKind
 import app.linkora.data.Prefs
+import app.linkora.data.youtubeThumbnailUrl
 import app.linkora.download.PublicDownloads
 import app.linkora.player.AudioController
 import app.linkora.player.VideoPip
@@ -221,38 +222,68 @@ private fun syncAudioQueue(
     val wantedIds = audioQueue.map { it.id.toString() }
     val currentIds = (0 until controller.mediaItemCount)
         .map { controller.getMediaItemAt(it).mediaId }
+    // A queue loaded by an older app version has no artworkUri, so
+    // the notification shows a generic play icon instead of the
+    // song's thumbnail (Kaiser's report). Reload such a queue once
+    // (preserving position/play state below) to attach artwork.
+    val artworkMissing = currentIds == wantedIds &&
+        audioQueue.any { entry ->
+            (entry.thumbnailUrl ?: youtubeThumbnailUrl(entry.url)) != null
+        } && (0 until controller.mediaItemCount).any {
+            controller.getMediaItemAt(it).mediaMetadata.artworkUri == null
+        }
     when {
         // Same queue, same song already loaded: leave it playing/paused.
-        currentIds == wantedIds &&
+        !artworkMissing && currentIds == wantedIds &&
             controller.currentMediaItem?.mediaId == item.id.toString() -> Unit
         // Same queue, different song tapped: jump within the queue.
-        currentIds == wantedIds -> {
+        !artworkMissing && currentIds == wantedIds -> {
             controller.seekTo(startIndex, 0)
             controller.play()
         }
-        // New/changed queue: load it at the tapped song.
+        // New/changed queue (or artwork-less queue): load it at the
+        // tapped song, keeping position/state when it is the song
+        // already playing so attaching artwork never restarts it.
         else -> {
+            val sameSong =
+                controller.currentMediaItem?.mediaId == item.id.toString()
+            val resumePosition =
+                if (sameSong) controller.currentPosition else 0L
+            val wasPlaying = controller.playWhenReady
             controller.setMediaItems(
-                audioQueue.map { entry ->
-                    MediaItem.Builder()
-                        .setMediaId(entry.id.toString())
-                        .setUri(PublicDownloads.playableUri(context, entry.filePath!!))
-                        .setMediaMetadata(
-                            MediaMetadata.Builder()
-                                .setTitle(entry.title)
-                                .setArtist(entry.author)
-                                .setAlbumTitle(entry.platform.label)
-                                .build()
-                        )
-                        .build()
-                },
+                audioQueue.map { entry -> audioMediaItem(context, entry) },
                 startIndex,
-                0,
+                resumePosition,
             )
             controller.prepare()
-            controller.play()
+            if (!sameSong || wasPlaying) controller.play()
         }
     }
+}
+
+/** MediaItem for one downloaded song, with the song's thumbnail as
+ *  notification/lock-screen artwork so the card shows the template
+ *  image small on the left instead of a generic play icon. The
+ *  bitmap itself is fetched async by PlaybackService's BitmapLoader
+ *  (Media3's default loader cannot fetch http(s) artwork). */
+private fun audioMediaItem(context: Context, entry: DownloadItem): MediaItem {
+    val artwork = entry.thumbnailUrl ?: youtubeThumbnailUrl(entry.url)
+    return MediaItem.Builder()
+        .setMediaId(entry.id.toString())
+        .setUri(PublicDownloads.playableUri(context, entry.filePath!!))
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(entry.title)
+                .setArtist(entry.author)
+                .setAlbumTitle(entry.platform.label)
+                .apply {
+                    if (!artwork.isNullOrBlank()) {
+                        setArtworkUri(Uri.parse(artwork))
+                    }
+                }
+                .build()
+        )
+        .build()
 }
 
 @Composable
