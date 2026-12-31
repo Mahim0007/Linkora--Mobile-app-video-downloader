@@ -215,16 +215,16 @@ private fun PasteLinkVisual() {
         }
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Platform.supported.take(3).forEach { PlatformBadge(it, compact = true) }
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Platform.supported.drop(3).forEach { PlatformBadge(it, compact = true) }
+            Platform.supported.take(2).forEach { PlatformBadge(it, compact = true) }
             Text(
                 "5 platforms", color = c.mutedInk, fontSize = 12.5.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(top = 6.dp),
             )
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Platform.supported.drop(2).forEach { PlatformBadge(it, compact = true) }
         }
     }
 }
