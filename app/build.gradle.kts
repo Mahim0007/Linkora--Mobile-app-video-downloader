@@ -14,8 +14,8 @@ android {
         applicationId = "app.linkora"
         minSdk = 24
         targetSdk = 35
-        versionCode = 31
-        versionName = "1.5.0"
+        versionCode = 32
+        versionName = "1.5.1"
         // Only ship the ABIs real phones use -> smaller APK
         ndk {
             // Emulator CI passes -PtestAbi=x86_64 so the release APK can
@@ -109,7 +109,7 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     // Fast YouTube extractor (1-3s pure JVM/OkHttp, no Python boot).
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.4")
-    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.3")
     // On-device yt-dlp + FFmpeg engine (SnapTube-style, no server):
     // resolves/downloads Facebook/Instagram/X/Reddit + YouTube fallback,
     // and supplies bundled native FFmpeg for muxing & MP3/M4A conversion.
