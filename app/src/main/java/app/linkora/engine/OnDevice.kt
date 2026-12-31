@@ -126,15 +126,29 @@ object OnDevice {
             val prefs = context.getSharedPreferences(
                 "youtubedl-android", Context.MODE_PRIVATE
             )
-            // Sentinel real (non-symlink) files from each payload.
+            // Python sentinel is verified inside libpython.zip.so.
+            // A missing dir with the version flag still set is the
+            // broken state too: clear the flag so init() re-extracts.
+            val pythonDir = File(packages, "python")
             val pythonLib = File(packages, "python/usr/lib/libandroid-support.so")
-            if (packages.exists() && pythonLib.length() < 1000L) {
-                File(packages, "python").deleteRecursively()
+            if (!pythonDir.exists() || pythonLib.length() < 1000L) {
+                pythonDir.deleteRecursively()
                 prefs.edit().remove("pythonLibVersion").apply()
             }
-            val ffmpegLib = File(packages, "ffmpeg/usr/lib/libass.so")
-            if (packages.exists() && ffmpegLib.length() < 1000L) {
-                File(packages, "ffmpeg").deleteRecursively()
+            // FFmpeg: do NOT guess a sentinel filename. The earlier
+            // libass.so guess could be absent from a healthy payload,
+            // so heal wiped a working ffmpeg on every launch; if the
+            // flag then survived, init() skipped re-extraction and
+            // every video+audio merge failed at the end of download
+            // (item -> Failed, unplayable). Only heal when the payload
+            // is provably absent: dir missing or containing no files.
+            // Partial payloads are caught at download time instead
+            // (ffmpeg error -> resetEngineForNextLaunch).
+            val ffmpegDir = File(packages, "ffmpeg")
+            val ffmpegEmpty = ffmpegDir.exists() &&
+                ffmpegDir.walkTopDown().none { it.isFile && it.length() > 0L }
+            if (!ffmpegDir.exists() || ffmpegEmpty) {
+                ffmpegDir.deleteRecursively()
                 prefs.edit().remove("ffmpegLibVersion").apply()
             }
         }
@@ -169,8 +183,8 @@ object OnDevice {
             if (ready) return true
             healExtractedPackages(context.applicationContext)
             return try {
-                YoutubeDL.getInstance().init(context.applicationContext)
                 FFmpeg.getInstance().init(context.applicationContext)
+                YoutubeDL.getInstance().init(context.applicationContext)
                 ready = true
                 initError = null
                 true
@@ -270,6 +284,8 @@ object OnDevice {
             "cannot link executable" in lower || "libandroid-support" in lower ->
                 "The download engine files were damaged. Close Linkora " +
                     "completely and open it again."
+            "ffmpeg" in lower ->
+                "Merging video and audio failed on this phone. Try again; if it repeats, close Linkora completely and reopen it."
             "unsupported url" in lower -> "This link is not supported."
             else -> m.lineSequence().lastOrNull { it.isNotBlank() }
                 ?.take(220) ?: "Download failed. Try again."
@@ -596,11 +612,17 @@ object OnDevice {
                 onProgress(progress.coerceIn(0f, 100f))
             }
         } catch (e: Exception) {
-            if (isLinkError(e.message)) {
+            val lower = e.message.orEmpty().lowercase()
+            if (isLinkError(e.message) || "ffmpeg" in lower ||
+                "postprocessing" in lower || "conversion failed" in lower
+            ) {
+                // Merge/convert step died: ffmpeg payload is broken.
+                // Reset everything so next launch extracts it fresh
+                // instead of failing every download at 100%.
                 resetEngineForNextLaunch(context.applicationContext)
                 throw IOException(
-                    "The download engine files were damaged and have been " +
-                        "reset. Close Linkora completely and open it again."
+                    "Merging video and audio failed; the engine has been " +
+                        "reset. Close Linkora completely, reopen it, and retry."
                 )
             }
             throw IOException(cleanError(e.message))
