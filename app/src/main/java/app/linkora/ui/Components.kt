@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -26,7 +27,16 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,6 +75,109 @@ fun figmaBytes(bytes: Long): String {
         mb >= 1000 -> "%.2f GB".format(mb / 1000)
         mb >= 100 -> "%.0f MB".format(mb)
         else -> "%.1f MB".format(mb)
+    }
+}
+
+/**
+ * Smoothly animated download progress (0f..1f). Progress ticks from
+ * the engine arrive in jumps; this eases between them so the bar and
+ * the percentage count up fluidly instead of snapping.
+ */
+@Composable
+fun rememberAnimatedProgress(progress: Float): Float {
+    val animated by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "downloadProgress",
+    )
+    return animated
+}
+
+/**
+ * Beautiful downloading bar: eased fill, flowing red gradient with
+ * moving diagonal shine stripes while active, and a glowing tip.
+ * [indeterminate] shows a travelling segment (starting/preparing).
+ */
+@Composable
+fun AnimatedDownloadBar(
+    progress: Float,
+    modifier: Modifier = Modifier,
+    active: Boolean = true,
+    indeterminate: Boolean = false,
+) {
+    val c = LocalLinkoraColors.current
+    val animated = rememberAnimatedProgress(if (indeterminate) 0f else progress)
+    val transition = rememberInfiniteTransition(label = "downloadShimmer")
+    val flow by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "downloadFlow",
+    )
+    val gradient = Brush.horizontalGradient(
+        listOf(c.accent, Color(0xFFFF6B4A), Color(0xFFFF2D55), c.accent),
+    )
+    Box(
+        modifier.fillMaxWidth().height(8.dp)
+            .clip(RoundedCornerShape(999.dp)).background(c.raised),
+    ) {
+        if (indeterminate) {
+            // Travelling segment: slides across and wraps around.
+            Canvas(Modifier.matchParentSize()) {
+                val segmentW = size.width * 0.32f
+                val startX = flow * (size.width + segmentW) - segmentW
+                drawRoundRect(
+                    brush = gradient,
+                    topLeft = Offset(startX, 0f),
+                    size = Size(segmentW, size.height),
+                    cornerRadius = CornerRadius(size.height / 2, size.height / 2),
+                )
+            }
+        } else if (animated > 0.001f) {
+            Box(
+                Modifier.fillMaxHeight()
+                    .fillMaxWidth(animated.coerceIn(0.02f, 1f))
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(gradient),
+            ) {
+                if (active && animated < 1f) {
+                    // Moving diagonal shine stripes over the fill.
+                    Canvas(Modifier.matchParentSize()) {
+                        val stripeW = 14.dp.toPx()
+                        val gap = 26.dp.toPx()
+                        val shift = flow * (stripeW + gap)
+                        var x = -size.height - gap + shift
+                        while (x < size.width) {
+                            drawLine(
+                                color = Color.White.copy(alpha = 0.28f),
+                                start = Offset(x, size.height),
+                                end = Offset(x + size.height, 0f),
+                                strokeWidth = stripeW,
+                                cap = StrokeCap.Round,
+                            )
+                            x += stripeW + gap
+                        }
+                    }
+                }
+            }
+            if (active && animated in 0.02f..0.99f) {
+                // Glowing tip at the leading edge.
+                Box(
+                    Modifier.align(Alignment.CenterStart)
+                        .fillMaxWidth(animated)
+                        .height(8.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Box(
+                        Modifier.size(8.dp).clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.9f)),
+                    )
+                }
+            }
+        }
     }
 }
 
