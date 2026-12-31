@@ -134,8 +134,9 @@ private fun RepeatOneBadge(
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            "1", color = Color.White, fontSize = 8.sp,
+            "1", color = Color.White, fontSize = 8.sp, lineHeight = 8.sp,
             fontWeight = FontWeight.Bold, maxLines = 1,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
     }
 }
@@ -798,7 +799,8 @@ private fun PlayerContent(
                                 modifier = Modifier.size(24.dp))
                             if (videoRepeatMode == 2) {
                                 RepeatOneBadge(
-                                    Modifier.align(Alignment.TopEnd),
+                                    Modifier.align(Alignment.TopEnd)
+                                        .padding(top = 3.dp, end = 3.dp),
                                     accent = c.accent, ring = Color.Black,
                                 )
                             }
@@ -1029,7 +1031,8 @@ private fun PlayerContent(
                         modifier = Modifier.size(26.dp))
                     if (repeatMode == 2) {
                         RepeatOneBadge(
-                            Modifier.align(Alignment.TopEnd),
+                            Modifier.align(Alignment.TopEnd)
+                                .padding(top = 3.dp, end = 3.dp),
                             accent = c.accent, ring = c.canvas,
                         )
                     }
@@ -1178,25 +1181,27 @@ private fun PlayerContent(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Filled.Repeat,
-                            when (videoRepeatMode) {
-                                1 -> "Loop all videos"
-                                2 -> "Loop this video"
-                                else -> "Loop off"
-                            },
-                            tint = if (videoRepeatMode != 0) c.accent
-                                else c.ink,
-                            modifier = Modifier.size(18.dp),
+                    // Icon and "1" badge sit side by side in the
+                    // chip's own row (never overlaid on the icon), so
+                    // the badge is always fully inside the chip box
+                    // with clear space around it on every side.
+                    Icon(
+                        Icons.Filled.Repeat,
+                        when (videoRepeatMode) {
+                            1 -> "Loop all videos"
+                            2 -> "Loop this video"
+                            else -> "Loop off"
+                        },
+                        tint = if (videoRepeatMode != 0) c.accent
+                            else c.ink,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    if (videoRepeatMode == 2) {
+                        Spacer(Modifier.width(5.dp))
+                        RepeatOneBadge(
+                            accent = c.accent,
+                            ring = c.accentSoft,
                         )
-                        if (videoRepeatMode == 2) {
-                            RepeatOneBadge(
-                                Modifier.align(Alignment.TopEnd),
-                                accent = c.accent,
-                                ring = c.accentSoft,
-                            )
-                        }
                     }
                     Spacer(Modifier.width(7.dp))
                     Text(
