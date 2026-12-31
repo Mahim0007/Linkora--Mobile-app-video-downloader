@@ -32,6 +32,18 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("onboarding_done", false)
         set(v) = sp.edit().putBoolean("onboarding_done", v).apply()
 
+    /**
+     * True once Download/Linkora has been scanned for downloads
+     * left behind by a previous install. Prefs are wiped on
+     * uninstall, so after a reinstall this is false again and the
+     * scan re-imports the old downloads into the Library. It also
+     * stops Clear history from being undone by the next launch:
+     * files kept on the phone are not re-imported once this is set.
+     */
+    var restoreScanDone: Boolean
+        get() = sp.getBoolean("restore_scan_done", false)
+        set(v) = sp.edit().putBoolean("restore_scan_done", v).apply()
+
     var clipboardDetect: Boolean
         get() = sp.getBoolean("clipboard", true)
         set(v) = sp.edit().putBoolean("clipboard", v).apply()
@@ -85,7 +97,7 @@ class Prefs(context: Context) {
         get() = sp.getString("server", "")!!
         set(v) = sp.edit().putString("server", v.trim().trimEnd('/')).apply()
 
-    val deviceId: String
+    var deviceId: String
         get() {
             var id = sp.getString("device_id", null)
             if (id == null) {
@@ -94,6 +106,17 @@ class Prefs(context: Context) {
             }
             return id
         }
+        // Setter exists for the reinstall backup restore (Backup.kt):
+        // the same phone keeps the same device id after reinstall.
+        set(v) = sp.edit().putString("device_id", v).apply()
+
+    /** Last signed-in email, remembered across reinstall for
+     *  recognition/avatar only. This is NOT a session: no tokens are
+     *  ever backed up, so the user still signs in again. Cleared on
+     *  sign-out like everything account-related. */
+    var lastEmail: String?
+        get() = sp.getString("last_email", null)
+        set(v) = sp.edit().putString("last_email", v).apply()
 
     var userEmail: String?
         get() = sp.getString("email", null)
@@ -185,7 +208,7 @@ class Prefs(context: Context) {
         }
 
     fun signOut() {
-        sp.edit().remove("email").remove("avatar_seed")
+        sp.edit().remove("email").remove("last_email").remove("avatar_seed")
             .remove("access").remove("refresh")
             .remove("session_id").remove("email_verified").apply()
     }
