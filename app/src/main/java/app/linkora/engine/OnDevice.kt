@@ -19,6 +19,8 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * SnapTube-style on-device engine: bundled yt-dlp (Python) + FFmpeg via
@@ -213,8 +215,62 @@ object OnDevice {
         }
     }
 
+    // Download generations: pause/cancel/resume reuse the same itemId
+    // and processId. A retry loop must never resurrect a download the
+    // user paused, nor race the fresh download a resume just started,
+    // so each download() call takes a generation and cancel()
+    // invalidates the current one; retries only run while their
+    // generation is still current.
+    private val downloadGen = ConcurrentHashMap<Long, Long>()
+    private val genCounter = AtomicLong(0)
+
     fun cancel(itemId: Long) {
+        downloadGen.remove(itemId)
         runCatching { YoutubeDL.getInstance().destroyProcessById(processId(itemId)) }
+    }
+
+    /**
+     * Force a yt-dlp update after a download failure (403 / bot check
+     * is often a stale extractor vs a platform change). Once per
+     * download() call, and skipped if one already ran in the last
+     * 6 hours so a hard-blocked link does not re-download yt-dlp on
+     * every manual retry.
+     */
+    private fun forceUpdateYtDlp(context: Context) {
+        val prefs = context.getSharedPreferences("linkora_engine", Context.MODE_PRIVATE)
+        val last = prefs.getLong("ytdlp_force_updated_at", 0L)
+        if (System.currentTimeMillis() - last < 6L * 3600 * 1000) return
+        runCatching {
+            YoutubeDL.getInstance()
+                .updateYoutubeDL(context.applicationContext, YoutubeDL.UpdateChannel.STABLE)
+            prefs.edit()
+                .putLong("ytdlp_force_updated_at", System.currentTimeMillis())
+                .putLong("ytdlp_updated_at", System.currentTimeMillis())
+                .apply()
+        }
+    }
+
+    /** Failures where another player client / fresh extraction can win. */
+    private fun isRetryableDownloadError(lower: String): Boolean =
+        listOf(
+            "403", "forbidden", "429", "too many requests",
+            "not a bot", "confirm you", "po token", "potoken",
+            "sign in to confirm", "unable to extract", "player response",
+            "requested format is not available", "no video formats",
+            "missing a url", "sabr", "video unavailable",
+        ).any { it in lower }
+
+    /** Height of [formatId] from the cached resolve JSON, 0 if unknown. */
+    private fun heightFromInfo(infoJson: String?, formatId: String): Int {
+        if (infoJson == null || formatId.isEmpty() || formatId == "best") return 0
+        return runCatching {
+            val formats = JSONObject(infoJson).optJSONArray("formats") ?: return 0
+            for (i in 0 until formats.length()) {
+                val f = formats.optJSONObject(i) ?: continue
+                if (f.optString("format_id") == formatId) return f.optInt("height", 0)
+            }
+            0
+        }.getOrDefault(0)
     }
 
     /** Weekly in-app yt-dlp update so platform changes don't break downloads. */
@@ -539,6 +595,19 @@ object OnDevice {
      * Download [url] into [dir] as `<baseName>.<ext>` and return the file.
      * [onProgress] receives 0..100 percent. Blocking: call on IO thread.
      * Cancel/pause via [cancel] (destroys the yt-dlp process).
+     *
+     * Fast path reuses the resolve step's info JSON (no second
+     * extraction, bytes in ~1-2 s). YouTube increasingly 403s those
+     * stream URLs (PO-token / SABR enforcement on the default client,
+     * or simply stale URLs), so on a 403-style failure this retries
+     * with FRESH extraction - first the default client again after a
+     * forced yt-dlp update, then alternate player clients
+     * (android_vr, web_safari, tv, ios) that are not PO-token gated.
+     * Fallback attempts keep the user's exact formatId when that
+     * client offers it, else the best format at or below the chosen
+     * [height] - never a silent upgrade, and a same-height file beats
+     * a Failed row. Pause/cancel (generation invalidated) stops the
+     * retry loop immediately.
      */
     fun download(
         context: Context,
@@ -548,19 +617,17 @@ object OnDevice {
         formatId: String,
         dir: File,
         baseName: String,
+        height: Int = 0,
         onProgress: (Float) -> Unit,
     ): File {
         if (!ensureInit(context)) {
             throw IOException("Download engine could not start on this phone. ${initError ?: ""}")
         }
         dir.mkdirs()
-        // Reuse the resolve step's info JSON: no second extraction,
-        // bytes start flowing as soon as Python boots (~1-2 s) instead
-        // of after a full re-extract (10-15 s). URL is ignored by
-        // yt-dlp when --load-info-json is present; on a dead stream it
-        // falls back to webpage_url itself. Cache miss (app restarted,
-        // playlist item, resume after process death) -> normal URL
-        // extraction, .part still continues via --continue.
+        val gen = genCounter.incrementAndGet()
+        downloadGen[itemId] = gen
+        fun stillCurrent() = downloadGen[itemId] == gen
+
         val infoJson = freshInfo(url)
         val infoFile = infoJson?.let {
             runCatching {
@@ -568,74 +635,148 @@ object OnDevice {
                     .apply { writeText(it) }
             }.getOrNull()
         }
-        val request = (if (infoFile != null) YoutubeDLRequest(emptyList<String>())
-            else YoutubeDLRequest(url)).apply {
-            if (infoFile != null) addOption("--load-info-json", infoFile.absolutePath)
-            addOption("--no-playlist")
-            addOption("--no-warnings")
-            addOption("--ignore-config")
-            addOption("--newline")
-            addOption("--continue")
-            // Parallel fragments for DASH/HLS sources; chunked HTTP
-            // avoids YouTube's single-connection throttling.
-            addOption("--concurrent-fragments", "4")
-            addOption("--http-chunk-size", "10485760")
-            // Never hang forever on a dead socket: fail/retry instead
-            // of a download stuck at one percent indefinitely.
-            addOption("--socket-timeout", "30")
-            addOption("--retries", "10")
-            addOption("--fragment-retries", "10")
-            addOption("--retry-sleep", "2")
-            addOption("-o", File(dir, "$baseName.%(ext)s").absolutePath)
-            if (kind == MediaKind.AUDIO) {
-                val kbps = if (formatId == "mp3-128") "128" else "320"
-                addOption("-f", "bestaudio/best")
-                addOption("--extract-audio")
-                addOption("--audio-format", "mp3")
-                addOption("--audio-quality", "${kbps}K")
+        val wantedHeight = if (height > 0) height else heightFromInfo(infoJson, formatId)
+        val isYouTube = Platform.fromUrl(normalizeUrl(url)) == Platform.YOUTUBE
+
+        // (playerClient, useCachedInfoJson). First attempt is the fast
+        // path; every retry re-extracts fresh - replaying the same
+        // cached stream URLs would just 403 again.
+        val attempts: List<Pair<String?, Boolean>> = if (isYouTube) {
+            listOf(
+                null to (infoFile != null),
+                null to false,
+                "android_vr" to false,
+                "web_safari" to false,
+                "tv" to false,
+                "ios" to false,
+            )
+        } else {
+            listOf(null to (infoFile != null), null to false)
+        }
+
+        fun buildRequest(client: String?, useInfo: Boolean, fallback: Boolean): YoutubeDLRequest {
+            val request = if (useInfo && infoFile != null) {
+                YoutubeDLRequest(emptyList<String>())
             } else {
-                val selector = when {
-                    formatId.isEmpty() || formatId == "best" ->
-                        "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
-                    else ->
-                        // No /best fallback: silently downloading a
-                        // different (1080p) format than the user picked
-                        // is worse than a clear error.
-                        "$formatId+bestaudio[ext=m4a]/$formatId+bestaudio/$formatId"
+                YoutubeDLRequest(normalizeUrl(url))
+            }
+            return request.apply {
+                if (useInfo && infoFile != null) {
+                    addOption("--load-info-json", infoFile.absolutePath)
                 }
-                addOption("-f", selector)
-                addOption("--merge-output-format", "mp4")
+                if (client != null) {
+                    addOption("--extractor-args", "youtube:player_client=$client")
+                }
+                addOption("--no-playlist")
+                addOption("--no-warnings")
+                addOption("--ignore-config")
+                addOption("--newline")
+                addOption("--continue")
+                // Parallel fragments for DASH/HLS sources; chunked HTTP
+                // avoids YouTube's single-connection throttling.
+                addOption("--concurrent-fragments", "4")
+                addOption("--http-chunk-size", "10485760")
+                // Never hang forever on a dead socket. Fallback attempts
+                // fail faster so a blocked client does not burn minutes
+                // of internal retries before the next client is tried.
+                addOption("--socket-timeout", "30")
+                addOption("--retries", if (fallback) "3" else "10")
+                addOption("--fragment-retries", if (fallback) "5" else "10")
+                addOption("--retry-sleep", "2")
+                addOption("-o", File(dir, "$baseName.%(ext)s").absolutePath)
+                if (kind == MediaKind.AUDIO) {
+                    val kbps = if (formatId == "mp3-128") "128" else "320"
+                    addOption("-f", "bestaudio/best")
+                    addOption("--extract-audio")
+                    addOption("--audio-format", "mp3")
+                    addOption("--audio-quality", "${kbps}K")
+                } else {
+                    val selector = when {
+                        formatId.isEmpty() || formatId == "best" ->
+                            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+                        !fallback ->
+                            // No /best fallback on the fast path: silently
+                            // downloading a different format than the user
+                            // picked is worse than a clear error. The
+                            // equivalent-height fallback below only runs
+                            // after the exact format already 403'd.
+                            "$formatId+bestaudio[ext=m4a]/$formatId+bestaudio/$formatId"
+                        wantedHeight > 0 ->
+                            "$formatId+bestaudio[ext=m4a]/$formatId+bestaudio/$formatId/" +
+                                "bestvideo[height<=$wantedHeight][ext=mp4]+bestaudio[ext=m4a]/" +
+                                "bestvideo[height<=$wantedHeight]+bestaudio/" +
+                                "best[height<=$wantedHeight]"
+                        else ->
+                            "$formatId+bestaudio[ext=m4a]/$formatId+bestaudio/$formatId/" +
+                                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+                    }
+                    addOption("-f", selector)
+                    addOption("--merge-output-format", "mp4")
+                }
             }
         }
+
+        var updatedYtDlp = false
+        var lastError: IOException? = null
         try {
-            YoutubeDL.getInstance().execute(request, processId(itemId)) { progress, _, _ ->
-                onProgress(progress.coerceIn(0f, 100f))
+            for ((index, attempt) in attempts.withIndex()) {
+                if (!stillCurrent()) {
+                    throw lastError ?: IOException("Download cancelled.")
+                }
+                val (client, useInfo) = attempt
+                try {
+                    YoutubeDL.getInstance()
+                        .execute(buildRequest(client, useInfo, fallback = index > 0),
+                            processId(itemId)) { progress, _, _ ->
+                            onProgress(progress.coerceIn(0f, 100f))
+                        }
+                    val produced = dir.listFiles()
+                        ?.filter { it.isFile && it.name.startsWith("$baseName.") &&
+                            !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
+                        ?.maxByOrNull { it.length() }
+                    if (produced != null && produced.length() > 0L) return produced
+                    lastError = IOException(
+                        "Download finished but no file was produced. Try again."
+                    )
+                    // No file from a "successful" run: another client
+                    // may serve a real stream; keep trying.
+                    if (index == attempts.lastIndex || !stillCurrent()) throw lastError!!
+                } catch (e: Exception) {
+                    if (e is IOException && e === lastError) throw e
+                    val lower = e.message.orEmpty().lowercase()
+                    if (isLinkError(e.message) || "ffmpeg" in lower ||
+                        "postprocessing" in lower || "conversion failed" in lower
+                    ) {
+                        // Merge/convert step died: ffmpeg payload is
+                        // broken. Reset everything so next launch
+                        // extracts it fresh instead of failing every
+                        // download at 100%.
+                        resetEngineForNextLaunch(context.applicationContext)
+                        throw IOException(
+                            "Merging video and audio failed; the engine has been " +
+                                "reset. Close Linkora completely, reopen it, and retry."
+                        )
+                    }
+                    lastError = IOException(cleanError(e.message))
+                    val retryable = isRetryableDownloadError(lower)
+                    if (!retryable || index == attempts.lastIndex || !stillCurrent()) {
+                        throw lastError!!
+                    }
+                    // The cached stream URLs are poisoned (403): evict
+                    // them so nothing replays them, update yt-dlp once,
+                    // then re-extract fresh on the next attempt.
+                    synchronized(infoCache) { infoCache.remove(cacheKey(url)) }
+                    synchronized(cache) { cache.remove(cacheKey(url)) }
+                    if (!updatedYtDlp) {
+                        updatedYtDlp = true
+                        forceUpdateYtDlp(context.applicationContext)
+                    }
+                }
             }
-        } catch (e: Exception) {
-            val lower = e.message.orEmpty().lowercase()
-            if (isLinkError(e.message) || "ffmpeg" in lower ||
-                "postprocessing" in lower || "conversion failed" in lower
-            ) {
-                // Merge/convert step died: ffmpeg payload is broken.
-                // Reset everything so next launch extracts it fresh
-                // instead of failing every download at 100%.
-                resetEngineForNextLaunch(context.applicationContext)
-                throw IOException(
-                    "Merging video and audio failed; the engine has been " +
-                        "reset. Close Linkora completely, reopen it, and retry."
-                )
-            }
-            throw IOException(cleanError(e.message))
+            throw lastError ?: IOException("Download failed. Try again.")
         } finally {
             infoFile?.delete()
+            if (stillCurrent()) downloadGen.remove(itemId)
         }
-        val produced = dir.listFiles()
-            ?.filter { it.isFile && it.name.startsWith("$baseName.") &&
-                !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
-            ?.maxByOrNull { it.length() }
-        if (produced == null || produced.length() == 0L) {
-            throw IOException("Download finished but no file was produced. Try again.")
-        }
-        return produced
     }
 }
