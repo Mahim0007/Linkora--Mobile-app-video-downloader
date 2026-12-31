@@ -1,5 +1,10 @@
 package app.linkora.ui
 
+import android.content.ContentValues
+import android.content.Context
+import android.os.Build
+import android.provider.MediaStore
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -83,6 +88,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
@@ -100,7 +106,13 @@ import app.linkora.net.PlaylistInfo
 import app.linkora.net.PlaylistItem
 import app.linkora.net.ResolveResult
 import app.linkora.net.SearchItem
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.MonoFont
 
@@ -160,6 +172,134 @@ private fun PreviewCardEntrance(
     ) { content() }
 }
 
+/**
+ * "Save directly to Photos" (format-sheet toggle) bookkeeping.
+ *
+ * The toggle used to flip local state that nothing read, so the copy
+ * it promised never happened. Now, when a download is queued with
+ * the toggle on, a pending export is persisted (the app jumps to
+ * Library on download, so Home may not be composed when the file
+ * finishes) and fulfilled from [HomeScreen] as soon as the finished
+ * item shows up in the recent-saves list: the file is copied into
+ * Movies/Linkora (video, so it appears in Photos/Gallery) or
+ * Music/Linkora (audio) via MediaStore, same as the player's
+ * "Save to Photos". Matching is by URL + kind + extension, newer
+ * than every finished item that existed when the download was
+ * queued, so an older copy of the same link is never exported
+ * instead of the new one.
+ */
+private data class PendingGalleryExport(
+    val url: String,
+    val kind: MediaKind,
+    val ext: String,
+    val baselineMaxId: Long,
+    val requestedAt: Long,
+)
+
+private const val GALLERY_EXPORT_PREFS = "linkora_gallery_export"
+private const val GALLERY_EXPORT_KEY = "pending"
+
+private fun loadPendingGalleryExports(context: Context): List<PendingGalleryExport> {
+    val raw = context.getSharedPreferences(GALLERY_EXPORT_PREFS, Context.MODE_PRIVATE)
+        .getString(GALLERY_EXPORT_KEY, null) ?: return emptyList()
+    return runCatching {
+        val arr = JSONArray(raw)
+        List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            PendingGalleryExport(
+                url = o.getString("url"),
+                kind = MediaKind.valueOf(o.getString("kind")),
+                ext = o.getString("ext"),
+                baselineMaxId = o.getLong("baseline"),
+                requestedAt = o.getLong("at"),
+            )
+        }
+    }.getOrDefault(emptyList())
+}
+
+private fun storePendingGalleryExports(
+    context: Context,
+    pending: List<PendingGalleryExport>,
+) {
+    val arr = JSONArray()
+    pending.forEach { p ->
+        arr.put(
+            JSONObject()
+                .put("url", p.url)
+                .put("kind", p.kind.name)
+                .put("ext", p.ext)
+                .put("baseline", p.baselineMaxId)
+                .put("at", p.requestedAt),
+        )
+    }
+    context.getSharedPreferences(GALLERY_EXPORT_PREFS, Context.MODE_PRIVATE)
+        .edit().putString(GALLERY_EXPORT_KEY, arr.toString()).apply()
+}
+
+private fun queueGalleryExport(
+    context: Context,
+    media: ResolvedMedia,
+    format: FormatOption,
+    baselineMaxId: Long,
+) {
+    val pending = loadPendingGalleryExports(context) + PendingGalleryExport(
+        url = media.url,
+        kind = format.kind,
+        ext = format.ext.lowercase(),
+        baselineMaxId = baselineMaxId,
+        requestedAt = System.currentTimeMillis(),
+    )
+    storePendingGalleryExports(context, pending)
+}
+
+/** Copy a finished download into the device media library. */
+private fun exportCopyToDeviceLibrary(context: Context, item: DownloadItem): Boolean {
+    val src = item.filePath?.let { File(it) } ?: return false
+    if (!src.exists()) return false
+    val ext = item.ext.lowercase().ifBlank {
+        if (item.kind == MediaKind.AUDIO) "mp3" else "mp4"
+    }
+    val mime = when (ext) {
+        "mp3" -> "audio/mpeg"
+        "m4a" -> "audio/mp4"
+        "mp4" -> "video/mp4"
+        "webm" -> "video/webm"
+        "mkv" -> "video/x-matroska"
+        else -> if (item.kind == MediaKind.AUDIO) "audio/*" else "video/*"
+    }
+    val safeTitle = item.title.replace(Regex("""[\\/:*?"<>|]"""), "_").trim()
+        .ifBlank { "Linkora" }
+    val collection = if (item.kind == MediaKind.AUDIO)
+        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+    else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, "$safeTitle.$ext")
+        put(MediaStore.MediaColumns.MIME_TYPE, mime)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            put(
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                if (item.kind == MediaKind.AUDIO) "Music/Linkora" else "Movies/Linkora",
+            )
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+    }
+    val resolver = context.contentResolver
+    val uri = resolver.insert(collection, values) ?: return false
+    return try {
+        val out = resolver.openOutputStream(uri) ?: return false
+        out.use { o -> src.inputStream().use { it.copyTo(o) } }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        }
+        true
+    } catch (e: Exception) {
+        runCatching { resolver.delete(uri, null, null) }
+        false
+    }
+}
+
 @Composable
 fun HomeScreen(
     state: HomeState,
@@ -211,6 +351,65 @@ fun HomeScreen(
     // Settings gear spins on tap, then Settings slides in.
     val gearRotation = remember { Animatable(0f) }
     var gearBusy by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    // Fulfil "Save directly to Photos" exports whose download has
+    // finished (see PendingGalleryExport). Runs on entry and
+    // whenever the finished-items list changes; each pending export
+    // is consumed once, whether the copy succeeds or not, and the
+    // user is told either way instead of the toggle silently lying.
+    LaunchedEffect(recent) {
+        val pending = loadPendingGalleryExports(context)
+        if (pending.isEmpty()) return@LaunchedEffect
+        val weekMs = 7L * 24 * 60 * 60 * 1000
+        val now = System.currentTimeMillis()
+        val remaining = mutableListOf<PendingGalleryExport>()
+        val matches = mutableListOf<DownloadItem>()
+        for (p in pending) {
+            val match = recent.firstOrNull { item ->
+                item.id > p.baselineMaxId && item.url == p.url &&
+                    item.kind == p.kind &&
+                    item.ext.equals(p.ext, ignoreCase = true) &&
+                    item.createdAt >= p.requestedAt - 5_000
+            }
+            when {
+                match != null -> matches += match
+                // Give up on exports whose download never landed
+                // (deleted, cancelled) instead of matching some
+                // unrelated future download of the same link.
+                now - p.requestedAt > weekMs -> Unit
+                else -> remaining += p
+            }
+        }
+        // Claim matched exports before copying, so a recomposition
+        // or tab switch mid-copy cannot export the same file twice.
+        if (remaining.size != pending.size) {
+            storePendingGalleryExports(context, remaining)
+        }
+        var exported = 0
+        var failed = 0
+        for (match in matches) {
+            val ok = withContext(Dispatchers.IO) {
+                exportCopyToDeviceLibrary(context, match)
+            }
+            if (ok) exported++ else failed++
+        }
+        if (exported > 0) {
+            Toast.makeText(
+                context,
+                if (exported == 1) "Also saved to Photos / Music library"
+                else "$exported files also saved to Photos / Music library",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+        if (failed > 0) {
+            Toast.makeText(
+                context,
+                "Saved in Linkora, but copying to Photos failed",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
 
     // Back clears search results/query before leaving Home; format,
     // playlist and options sheets handle their own back first.
@@ -297,6 +496,11 @@ fun HomeScreen(
             }
         }
         item {
+            // Figma: "Paste" on Home (D01); once a link is loaded the
+            // extractor/loading screens show "Clear" (D03, P01-P03).
+            // A hand-typed link that has not run yet keeps "Fetch".
+            val loaded = state is HomeState.Ready ||
+                state is HomeState.Loading || state is HomeState.PlaylistReady
             // Link input bar
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
@@ -316,19 +520,26 @@ fun HomeScreen(
                         value = linkText, onValueChange = onLinkChange, singleLine = true,
                         textStyle = TextStyle(color = c.ink, fontSize = 14.sp),
                         cursorBrush = SolidColor(c.accent),
+                        // Keyboard Go does what the pill does (it used
+                        // to do nothing at all).
+                        keyboardOptions = KeyboardOptions(
+                            imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(
+                            onGo = {
+                                when {
+                                    linkText.isBlank() -> onPaste()
+                                    loaded -> onClear()
+                                    else -> onResolve(linkText)
+                                }
+                            }),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                // Figma: "Paste" on Home (D01); once a link is loaded the
-                // extractor/loading screens show "Clear" (D03, P01-P03).
-                // A hand-typed link that has not run yet keeps "Fetch".
-                val loaded = state is HomeState.Ready ||
-                    state is HomeState.Loading || state is HomeState.PlaylistReady
                 Box(
                     Modifier.clip(RoundedCornerShape(12.dp)).background(c.raised)
                         .clickable {
                             when {
-                                linkText.isEmpty() -> onPaste()
+                                linkText.isBlank() -> onPaste()
                                 loaded -> onClear()
                                 else -> onResolve(linkText)
                             }
@@ -337,7 +548,7 @@ fun HomeScreen(
                 ) {
                     Text(
                         when {
-                            linkText.isEmpty() -> "Paste"
+                            linkText.isBlank() -> "Paste"
                             loaded -> "Clear"
                             else -> "Fetch"
                         },
@@ -494,14 +705,31 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    if (searchQuery.isNotEmpty() ||
+                        searchResults != null || searchError != null
+                    ) {
+                        Icon(Icons.Filled.Close, "Clear search",
+                            tint = c.secondaryInk,
+                            modifier = Modifier.size(20.dp).clickable {
+                                searchQuery = ""
+                                searchResults = null
+                                searchError = null
+                            }.padding(2.dp))
+                        Spacer(Modifier.width(6.dp))
+                    }
                     Box(
                         Modifier.clip(RoundedCornerShape(12.dp))
                             .background(c.raised)
-                            .clickable(enabled = !searching) { runSearch() }
+                            // Blank query used to swallow the tap.
+                            .clickable(
+                                enabled = !searching && searchQuery.isNotBlank(),
+                            ) { runSearch() }
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                     ) {
                         Text(if (searching) "…" else "Search",
-                            color = c.ink, fontWeight = FontWeight.Bold,
+                            color = if (searchQuery.isBlank() && !searching)
+                                c.mutedInk else c.ink,
+                            fontWeight = FontWeight.Bold,
                             fontSize = 14.sp)
                     }
                 }
@@ -531,7 +759,13 @@ fun HomeScreen(
         val results = searchResults
         if (!results.isNullOrEmpty()) {
             itemsIndexed(results, key = { i, r -> "$i-${r.url}" }) { _, result ->
-                SearchResultRow(result, resolving = resolvingUrl == result.url) {
+                SearchResultRow(
+                    result,
+                    resolving = resolvingUrl == result.url,
+                    // While one result resolves, the rest are
+                    // disabled instead of silently swallowing taps.
+                    enabled = resolvingUrl == null || resolvingUrl == result.url,
+                ) {
                     if (resolvingUrl == null) {
                         pendingSearchSheet = true
                         resolvingUrl = result.url
@@ -566,7 +800,16 @@ fun HomeScreen(
             defaultQuality = defaultQuality,
             defaultAudio = defaultAudio,
             onDismiss = { sheetFor = null },
-            onDownload = { format -> sheetFor = null; onDownload(media, format) },
+            onDownload = { format, saveToGallery ->
+                sheetFor = null
+                if (saveToGallery) {
+                    queueGalleryExport(
+                        context, media, format,
+                        baselineMaxId = recent.maxOfOrNull { it.id } ?: 0L,
+                    )
+                }
+                onDownload(media, format)
+            },
         )
     }
     playlistSheet?.let { playlist ->
@@ -680,7 +923,12 @@ private fun MediaCard(
     onMoreFormats: () -> Unit,
 ) {
     val c = LocalLinkoraColors.current
-    var kind by remember(media.url) { mutableStateOf(MediaKind.VIDEO) }
+    var kind by remember(media.url) {
+        mutableStateOf(
+            if (media.formats.any { it.kind == MediaKind.VIDEO })
+                MediaKind.VIDEO else MediaKind.AUDIO
+        )
+    }
     val best = preferredFormat(media.formats, kind, defaultQuality, defaultAudio)
 
     Column(
@@ -757,12 +1005,15 @@ private fun MediaCard(
             listOf(MediaKind.VIDEO to videoLabel, MediaKind.AUDIO to audioLabel)
                 .forEach { (k, label) ->
                     val selected = kind == k
+                    // A kind with no formats is a dead end (empty
+                    // list, disabled Download): disable its segment.
+                    val available = media.formats.any { it.kind == k }
                     Box(
                         Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(12.dp))
                             .background(if (selected) c.surface else Color.Transparent)
                             .border(1.dp, if (selected) c.border else Color.Transparent,
                                 RoundedCornerShape(12.dp))
-                            .clickable { kind = k },
+                            .clickable(enabled = available) { kind = k },
                         contentAlignment = Alignment.Center,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -770,11 +1021,19 @@ private fun MediaCard(
                                 if (k == MediaKind.VIDEO) Icons.Filled.Videocam
                                 else Icons.Filled.MusicNote,
                                 null, modifier = Modifier.size(19.dp),
-                                tint = if (selected) c.ink else c.secondaryInk,
+                                tint = when {
+                                    !available -> c.mutedInk
+                                    selected -> c.ink
+                                    else -> c.secondaryInk
+                                },
                             )
                             Spacer(Modifier.width(7.dp))
                             Text(label, fontSize = 14.5.sp, fontWeight = FontWeight.Bold,
-                                color = if (selected) c.ink else c.secondaryInk)
+                                color = when {
+                                    !available -> c.mutedInk
+                                    selected -> c.ink
+                                    else -> c.secondaryInk
+                                })
                         }
                     }
                 }
@@ -964,6 +1223,9 @@ private fun ExtractorCard(
                     fontSize = 14.5.sp)
             }
         }
+        // No audio formats resolved: the whole extract section
+        // (chips + disabled button) would be a dead end, hide it.
+        if (audios.isNotEmpty()) {
         Spacer(Modifier.height(20.dp))
         Text("Extract audio only", color = c.ink, fontSize = 16.sp,
             fontWeight = FontWeight.Bold)
@@ -1009,6 +1271,7 @@ private fun ExtractorCard(
             enabled = audio != null,
             showDownloadIcon = true,
         ) { audio?.let(onDownload) }
+        }
     }
 }
 
@@ -1019,17 +1282,23 @@ fun FormatSheet(
     defaultQuality: String = "1080p MP4",
     defaultAudio: String = "MP3 320k",
     onDismiss: () -> Unit,
-    onDownload: (FormatOption) -> Unit,
+    /** Second argument: the "Save directly to Photos" toggle. */
+    onDownload: (FormatOption, Boolean) -> Unit,
 ) {
     val c = LocalLinkoraColors.current
-    var kind by remember { mutableStateOf(MediaKind.VIDEO) }
-    var selected by remember {
+    var kind by remember(media.url) {
         mutableStateOf(
-            preferredFormat(media.formats, MediaKind.VIDEO,
+            if (media.formats.any { it.kind == MediaKind.VIDEO })
+                MediaKind.VIDEO else MediaKind.AUDIO
+        )
+    }
+    var selected by remember(media.url) {
+        mutableStateOf(
+            preferredFormat(media.formats, kind,
                 defaultQuality, defaultAudio) ?: media.formats.firstOrNull()
         )
     }
-    var saveToGallery by remember { mutableStateOf(true) }
+    var saveToGallery by remember(media.url) { mutableStateOf(true) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1071,10 +1340,11 @@ fun FormatSheet(
                 listOf(MediaKind.VIDEO to "Video (MP4)", MediaKind.AUDIO to "Audio only (MP3 / M4A)")
                     .forEach { (k, label) ->
                         val sel = kind == k
+                        val available = media.formats.any { it.kind == k }
                         Box(
                             Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(12.dp))
                                 .background(if (sel) c.surface else Color.Transparent)
-                                .clickable {
+                                .clickable(enabled = available) {
                                     kind = k
                                     selected = preferredFormat(
                                         media.formats, k,
@@ -1083,7 +1353,11 @@ fun FormatSheet(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(label, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                                color = if (sel) c.ink else c.secondaryInk)
+                                color = when {
+                                    !available -> c.mutedInk
+                                    sel -> c.ink
+                                    else -> c.secondaryInk
+                                })
                         }
                     }
             }
@@ -1182,7 +1456,11 @@ fun FormatSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Save directly to Photos", color = c.ink,
+                    Text(
+                        if (kind == MediaKind.AUDIO)
+                            "Save directly to Music library"
+                        else "Save directly to Photos",
+                        color = c.ink,
                         fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text("Also keeps a copy inside Linkora Library",
                         color = c.secondaryInk, fontSize = 12.5.sp)
@@ -1213,7 +1491,7 @@ fun FormatSheet(
                 } ?: "Download",
                 enabled = selected != null,
                 showDownloadIcon = true,
-            ) { selected?.let(onDownload) }
+            ) { selected?.let { onDownload(it, saveToGallery) } }
         }
         }
     }
@@ -1290,6 +1568,17 @@ private fun ErrorCard(
     onRetry: () -> Unit, onClear: () -> Unit,
 ) {
     val c = LocalLinkoraColors.current
+    // "Retry in 5s" (server busy) now actually waits: the button
+    // counts down disabled instead of retrying instantly.
+    var retryIn by remember(kind, message) {
+        mutableStateOf(if (kind == ResolveResult.Kind.SERVER_BUSY) 5 else 0)
+    }
+    LaunchedEffect(kind, message) {
+        while (retryIn > 0) {
+            delay(1_000)
+            retryIn--
+        }
+    }
     val (title, body, action) = when (kind) {
         ResolveResult.Kind.INVALID -> Triple(
             "Invalid or unsupported link",
@@ -1349,12 +1638,18 @@ private fun ErrorCard(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Box(
                 Modifier.clip(RoundedCornerShape(12.dp)).background(c.raised)
-                    .clickable {
+                    .clickable(enabled = retryIn == 0) {
                         if (action == "Retry" || action == "Retry in 5s") onRetry()
                         else onClear()
                     }
                     .padding(horizontal = 18.dp, vertical = 12.dp),
-            ) { Text(action, color = c.ink, fontWeight = FontWeight.Bold) }
+            ) {
+                Text(
+                    if (retryIn > 0) "Retry in ${retryIn}s" else action,
+                    color = if (retryIn > 0) c.mutedInk else c.ink,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
         }
     }
 }
@@ -1503,13 +1798,19 @@ fun PlaylistSheet(
 }
 
 @Composable
-private fun SearchResultRow(item: SearchItem, resolving: Boolean = false, onClick: () -> Unit) {
+private fun SearchResultRow(
+    item: SearchItem,
+    resolving: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     val c = LocalLinkoraColors.current
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
             .background(c.surface)
             .border(1.dp, c.border, RoundedCornerShape(18.dp))
-            .clickable { onClick() }.padding(12.dp),
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+            .clickable(enabled = enabled) { onClick() }.padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Thumb(item.thumbnailUrl ?: youtubeThumbnailUrl(item.url), MediaKind.VIDEO,
