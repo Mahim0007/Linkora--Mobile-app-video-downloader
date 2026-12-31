@@ -86,6 +86,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.ui.PlayerView
 import app.linkora.data.DownloadItem
 import app.linkora.data.MediaKind
+import app.linkora.data.Prefs
 import app.linkora.player.AudioController
 import app.linkora.theme.LocalLinkoraColors
 import kotlinx.coroutines.Dispatchers
@@ -271,17 +272,21 @@ private fun PlayerContent(
     onExtractAudio: (DownloadItem) -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
+    val context = LocalContext.current
     var playing by remember { mutableStateOf(false) }
     var position by remember(item.id) { mutableLongStateOf(0L) }
     var duration by remember(item.id) { mutableLongStateOf(0L) }
     var speed by remember { mutableFloatStateOf(1f) }
-    var repeat by remember { mutableStateOf(false) }
+    // Standard audio-player repeat cycle, persisted:
+    // 0 = off, 1 = repeat all (whole queue), 2 = repeat one.
+    var repeatMode by remember {
+        mutableStateOf(Prefs(context).repeatMode)
+    }
     var soundOn by remember { mutableStateOf(true) }
     var fullscreen by remember { mutableStateOf(false) }
     var showFsControls by remember { mutableStateOf(true) }
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val repeatNow by rememberUpdatedState(repeat)
+    val repeatNow by rememberUpdatedState(repeatMode)
     val itemNow by rememberUpdatedState(item)
     val queueNow by rememberUpdatedState(queue)
 
@@ -289,8 +294,11 @@ private fun PlayerContent(
     // (a fresh ExoPlayer per video; the shared controller for audio).
     LaunchedEffect(player) {
         player?.setPlaybackSpeed(speed)
-        player?.repeatMode =
-            if (repeat) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        player?.repeatMode = when (repeatMode) {
+            1 -> Player.REPEAT_MODE_ALL
+            2 -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
         playing = player?.isPlaying == true
     }
 
@@ -307,7 +315,7 @@ private fun PlayerContent(
                 }
                 // Video only: audio auto-advances inside the service
                 // queue and reports through onMediaItemTransition.
-                if (state == Player.STATE_ENDED && !repeatNow &&
+                if (state == Player.STATE_ENDED && repeatNow == 0 &&
                     itemNow.kind == MediaKind.VIDEO
                 ) {
                     val idx = queueNow.indexOfFirst { it.id == itemNow.id }
@@ -606,13 +614,58 @@ private fun PlayerContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (item.kind == MediaKind.AUDIO) {
-                Icon(Icons.Filled.Repeat, "Repeat",
-                    tint = if (repeat) c.accent else c.secondaryInk,
-                    modifier = Modifier.size(26.dp).clickable {
-                        repeat = !repeat
-                        player?.repeatMode =
-                            if (repeat) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                    })
+                // Tap cycles off -> repeat all -> repeat one -> off,
+                // like every standard audio player. Red when active,
+                // small "1" badge for repeat-one. Persisted.
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape).clickable {
+                        repeatMode = (repeatMode + 1) % 3
+                        Prefs(context).repeatMode = repeatMode
+                        player?.repeatMode = when (repeatMode) {
+                            1 -> Player.REPEAT_MODE_ALL
+                            2 -> Player.REPEAT_MODE_ONE
+                            else -> Player.REPEAT_MODE_OFF
+                        }
+                        Toast.makeText(
+                            context,
+                            when (repeatMode) {
+                                1 -> "Repeat all"
+                                2 -> "Repeat one"
+                                else -> "Repeat off"
+                            },
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.Repeat,
+                        when (repeatMode) {
+                            1 -> "Repeat all"
+                            2 -> "Repeat one"
+                            else -> "Repeat off"
+                        },
+                        tint = if (repeatMode != 0) c.accent else c.secondaryInk,
+                        modifier = Modifier.size(26.dp))
+                    if (repeatMode == 2) {
+                        Box(
+                            Modifier.align(Alignment.TopEnd)
+                                .size(14.dp).clip(CircleShape)
+                                .background(c.accent),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("1", color = Color.White,
+                                fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (repeatMode != 0) {
+                        // Active dot under the icon (Spotify-style).
+                        Box(
+                            Modifier.align(Alignment.BottomCenter)
+                                .size(4.dp).clip(CircleShape)
+                                .background(c.accent),
+                        )
+                    }
+                }
             } else {
                 // P05: -10s seek
                 Text(
