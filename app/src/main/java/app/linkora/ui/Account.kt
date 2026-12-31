@@ -951,7 +951,7 @@ fun SettingsScreen(
                     label = "themePill",
                 )
                 Box(
-                    Modifier.offset(x = pillX).width(segW).height(48.dp)
+                    Modifier.offset(x = pillX.coerceIn(0.dp, segW * (modes.size - 1))).width(segW).height(48.dp)
                         .clip(RoundedCornerShape(12.dp)).background(c.surface)
                         .border(1.dp, c.border, RoundedCornerShape(12.dp)),
                 )
