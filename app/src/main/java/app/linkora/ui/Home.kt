@@ -572,8 +572,8 @@ private fun fpsOf(format: FormatOption?): String? =
 /** D01 thumbnail chip: "4K 60fps" / "1080p 60fps" (not the row label). */
 private fun qualityChip(format: FormatOption): String {
     val res = when {
-        format.label.startsWith("4K") -> "4K"
-        format.label.startsWith("2K") -> "2K"
+        "4K" in format.label -> "4K"
+        "2K" in format.label -> "2K"
         else -> resolutionOf(format) ?: format.label
     }
     return listOfNotNull(res, fpsOf(format)).joinToString(" ")
