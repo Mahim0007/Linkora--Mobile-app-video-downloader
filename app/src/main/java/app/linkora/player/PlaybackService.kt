@@ -4,11 +4,17 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
+import android.util.LruCache
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaMetadata
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaController
@@ -20,6 +26,10 @@ import androidx.media3.session.SessionToken
 import app.linkora.MainActivity
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
 
 /**
  * Background audio playback.
@@ -38,6 +48,7 @@ class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
 
+    @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
         val player = ExoPlayer.Builder(this)
@@ -81,6 +92,11 @@ class PlaybackService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(openApp)
             .setCallback(StopCallback())
+            // Song thumbnail as notification/lock-screen artwork.
+            // Media3's default bitmap loader cannot fetch http(s)
+            // artworkUri, so without this the card falls back to a
+            // generic play icon (Kaiser's report).
+            .setBitmapLoader(ArtworkBitmapLoader(applicationContext))
             .build()
     }
 
@@ -171,6 +187,101 @@ class PlaybackService : MediaSessionService() {
             mediaSession = null
         }
         super.onDestroy()
+    }
+}
+
+/**
+ * Loads song-thumbnail artwork for the media notification and
+ * lock-screen card. Artwork URIs are remote thumbnails
+ * (https://i.ytimg.com/... or the platform CDN), which Media3's
+ * default loader refuses, so fetch them here: async on a small
+ * executor, downscaled to at most 512px (the card shows it small
+ * on the left), with a tiny in-memory cache so next/previous and
+ * notification refreshes do not refetch. Any failure simply
+ * leaves the generic icon; playback is never blocked on artwork.
+ */
+@OptIn(UnstableApi::class)
+private class ArtworkBitmapLoader(
+    private val context: Context,
+) : BitmapLoader {
+
+    private val executor = Executors.newFixedThreadPool(2) { runnable ->
+        Thread(runnable, "linkora-artwork").apply { isDaemon = true }
+    }
+    private val cache = LruCache<String, Bitmap>(24)
+
+    override fun loadBitmapFromMetadata(
+        metadata: MediaMetadata,
+    ): ListenableFuture<Bitmap>? {
+        metadata.artworkData?.let { data ->
+            val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size)
+            if (bitmap != null) return Futures.immediateFuture(bitmap)
+        }
+        return metadata.artworkUri?.let { loadBitmap(it) }
+    }
+
+    override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
+        val key = uri.toString()
+        cache.get(key)?.let { return Futures.immediateFuture(it) }
+        val future = SettableFuture.create<Bitmap>()
+        executor.execute {
+            val bitmap = runCatching { fetch(uri) }.getOrNull()
+            if (bitmap != null) {
+                cache.put(key, bitmap)
+                future.set(bitmap)
+            } else {
+                future.setException(
+                    IllegalStateException("Artwork load failed: $uri"))
+            }
+        }
+        return future
+    }
+
+    private fun fetch(uri: Uri): Bitmap? {
+        val bytes = when (uri.scheme?.lowercase()) {
+            "http", "https" -> {
+                val connection =
+                    URL(uri.toString()).openConnection() as HttpURLConnection
+                try {
+                    connection.connectTimeout = 5_000
+                    connection.readTimeout = 8_000
+                    connection.instanceFollowRedirects = true
+                    connection.setRequestProperty(
+                        "User-Agent", "Linkora/1.0 (Android)")
+                    if (connection.responseCode !in 200..299) return null
+                    connection.inputStream.use { it.readBytes() }
+                } finally {
+                    connection.disconnect()
+                }
+            }
+            "content", "android.resource", "file" ->
+                context.contentResolver.openInputStream(uri)
+                    ?.use { it.readBytes() } ?: return null
+            else -> return null
+        }
+        if (bytes.isEmpty() || bytes.size > MAX_ARTWORK_BYTES) return null
+        // Decode bounds first, then downscale: notification artwork
+        // is shown small, a full-size thumbnail would waste RAM.
+        val bounds = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= MAX_ARTWORK_PX &&
+            bounds.outHeight / (sample * 2) >= MAX_ARTWORK_PX
+        ) {
+            sample *= 2
+        }
+        return BitmapFactory.decodeByteArray(
+            bytes, 0, bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        )
+    }
+
+    private companion object {
+        const val MAX_ARTWORK_PX = 512
+        const val MAX_ARTWORK_BYTES = 4 * 1024 * 1024
     }
 }
 
