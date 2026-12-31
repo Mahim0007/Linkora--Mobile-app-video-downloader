@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,12 +24,15 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Email
@@ -43,6 +47,9 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -774,11 +781,70 @@ fun SettingsScreen(
     var notify by remember { mutableStateOf(prefs.notifyComplete) }
     var wifiOnly by remember { mutableStateOf(prefs.wifiOnly) }
     var queueAlerts by remember { mutableStateOf(prefs.queueAlerts) }
-    var quality by remember { mutableStateOf(prefs.defaultQuality) }
-    var audio by remember { mutableStateOf(prefs.defaultAudio) }
+    // Normalize legacy cycle values ("4K MP4", "M4A 256k") to the
+    // canonical picker values so the checkmark lands correctly.
+    var quality by remember {
+        mutableStateOf(
+            when (prefs.defaultQuality) {
+                "4K MP4" -> "2160p MP4"
+                in Prefs.VIDEO_QUALITY_OPTIONS -> prefs.defaultQuality
+                else -> "1080p MP4"
+            }
+        )
+    }
+    var audio by remember {
+        mutableStateOf(
+            when (prefs.defaultAudio) {
+                "M4A 256k" -> "M4A Original"
+                in Prefs.AUDIO_FORMAT_OPTIONS -> prefs.defaultAudio
+                else -> "MP3 320k"
+            }
+        )
+    }
+    var formatPicker by remember { mutableStateOf<String?>(null) }
     var server by remember { mutableStateOf(prefs.serverUrl) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+
+    when (formatPicker) {
+        "video" -> DefaultFormatSheet(
+            title = "Default video quality",
+            options = Prefs.VIDEO_QUALITY_OPTIONS.map { value ->
+                value to when (value) {
+                    "2160p MP4" -> "4K Ultra HD \u00b7 highest quality"
+                    "1440p MP4" -> "2K QHD"
+                    "1080p MP4" -> "Full HD \u00b7 Recommended"
+                    "720p MP4" -> "HD \u00b7 Fast save"
+                    "480p MP4" -> "SD"
+                    "360p MP4" -> "Low \u00b7 small file"
+                    "240p MP4" -> "Very small file"
+                    else -> "Data saver \u00b7 smallest file"
+                }
+            },
+            selected = quality,
+            onDismiss = { formatPicker = null },
+        ) { picked ->
+            quality = picked; prefs.defaultQuality = picked
+            formatPicker = null
+        }
+        "audio" -> DefaultFormatSheet(
+            title = "Default audio format",
+            options = Prefs.AUDIO_FORMAT_OPTIONS.map { value ->
+                value to when (value) {
+                    "MP3 320k" -> "Studio audio \u00b7 Recommended"
+                    "MP3 192k" -> "High quality"
+                    "MP3 128k" -> "Small file"
+                    "MP3 64k" -> "Tiny file \u00b7 Data saver"
+                    else -> "Apple native \u00b7 AAC, no re-encode"
+                }
+            },
+            selected = audio,
+            onDismiss = { formatPicker = null },
+        ) { picked ->
+            audio = picked; prefs.defaultAudio = picked
+            formatPicker = null
+        }
+    }
 
     LazyColumn(
         state = listState,
@@ -816,17 +882,10 @@ fun SettingsScreen(
                     clipboard = it; prefs.clipboardDetect = it
                 }
                 CycleRow("Default video quality", "Preferred resolution on quick save", quality) {
-                    quality = when (quality) {
-                        "1080p MP4" -> "720p MP4"; "720p MP4" -> "360p MP4"
-                        "360p MP4" -> "4K MP4"; else -> "1080p MP4"
-                    }
-                    prefs.defaultQuality = quality
+                    formatPicker = "video"
                 }
                 CycleRow("Default audio format", "Used for audio-only extraction", audio) {
-                    audio = when (audio) {
-                        "MP3 320k" -> "MP3 128k"; "MP3 128k" -> "M4A 256k"; else -> "MP3 320k"
-                    }
-                    prefs.defaultAudio = audio
+                    formatPicker = "audio"
                 }
                 CycleRow("Download folder", "On-device save path",
                     "/Downloads/Linkora") { showFolderPath = true }
@@ -1003,6 +1062,74 @@ private fun SwitchRow(title: String, subtitle: String, checked: Boolean,
                 checkedBorderColor = c.success,
             ),
         )
+    }
+}
+
+
+/** All-formats picker for the Settings defaults: every video quality
+ *  144p-4K or every audio format, radio rows with a checkmark. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DefaultFormatSheet(
+    title: String,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onDismiss: () -> Unit,
+    onPick: (String) -> Unit,
+) {
+    val c = LocalLinkoraColors.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.surface,
+    ) {
+        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, color = c.ink, fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp, modifier = Modifier.weight(1f))
+                Icon(Icons.Filled.Close, "Close", tint = c.secondaryInk,
+                    modifier = Modifier.size(24.dp).clickable { onDismiss() })
+            }
+            Spacer(Modifier.height(6.dp))
+            Text("Used on quick save and preselected in the format sheet. " +
+                "If a video does not offer it, the closest quality is used.",
+                color = c.secondaryInk, fontSize = 12.5.sp)
+            Spacer(Modifier.height(14.dp))
+            LazyColumn(Modifier.heightIn(max = 480.dp)) {
+                items(options.size) { i ->
+                    val (value, subtitle) = options[i]
+                    val sel = value == selected
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (sel) c.accentSoft else c.raised)
+                            .border(1.5.dp,
+                                if (sel) c.accent else androidx.compose.ui.graphics.Color.Transparent,
+                                RoundedCornerShape(16.dp))
+                            .clickable { onPick(value) }
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.size(24.dp).clip(CircleShape)
+                                .border(2.dp, if (sel) c.accent else c.mutedInk, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (sel) Box(Modifier.size(12.dp).clip(CircleShape)
+                                .background(c.accent))
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(value, color = c.ink, fontWeight = FontWeight.Bold,
+                                fontSize = 15.5.sp)
+                            Text(subtitle, color = c.secondaryInk, fontSize = 12.5.sp)
+                        }
+                        if (sel) Icon(Icons.Filled.Check, null, tint = c.accent,
+                            modifier = Modifier.size(22.dp))
+                    }
+                }
+            }
+        }
     }
 }
 
