@@ -375,13 +375,30 @@ private fun LinkoraRoot(
             val uri: Uri = FileProvider.getUriForFile(
                 context, "app.linkora.fileprovider", file
             )
-            val mime = if (item.ext == "mp4") "video/mp4" else "audio/*"
+            val mime = when {
+                item.kind == MediaKind.AUDIO && item.ext.equals("mp3", true) ->
+                    "audio/mpeg"
+                item.kind == MediaKind.AUDIO && item.ext.equals("m4a", true) ->
+                    "audio/mp4"
+                item.kind == MediaKind.AUDIO -> "audio/*"
+                item.ext.equals("mp4", true) -> "video/mp4"
+                item.ext.equals("mkv", true) -> "video/x-matroska"
+                item.ext.equals("webm", true) -> "video/webm"
+                else -> "video/*"
+            }
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = mime
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(Intent.createChooser(intent, "Share file"))
+            try {
+                context.startActivity(Intent.createChooser(intent, "Share file"))
+            } catch (e: android.content.ActivityNotFoundException) {
+                Toast.makeText(
+                    context, "No app found to share this file",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
         }
 
         fun openWithItem(item: DownloadItem) {
@@ -693,6 +710,11 @@ private fun LinkoraRoot(
                             onNext = { playing = it },
                             onFullscreenChanged = { playerFullscreen = it },
                             onExtractAudio = { item ->
+                                if (!item.url.startsWith("http")) {
+                                    Toast.makeText(context,
+                                        "Original link unavailable for this file",
+                                        Toast.LENGTH_SHORT).show()
+                                } else {
                                 // P05 extract: queue MP3 320k of the same link.
                                 app.engine.enqueue(
                                     ResolvedMedia(
@@ -713,6 +735,7 @@ private fun LinkoraRoot(
                                     "Extracting audio MP3 320k",
                                     Toast.LENGTH_SHORT).show()
                                 tab = Tab.LIBRARY
+                                }
                             },
                         )
                     }
