@@ -783,8 +783,13 @@ private fun PlayerContent(
                             }.padding(horizontal = 10.dp, vertical = 6.dp))
                         // Loop: off -> all -> one, same cycle as
                         // the normal player chip.
+                        // Visible button box: the "1" badge is inset
+                        // INSIDE this box (never overlaid past its
+                        // edge), so it can never look outside.
                         Box(
-                            Modifier.size(40.dp)
+                            Modifier.size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.14f))
                                 .clickable { cycleVideoRepeat() },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -796,17 +801,18 @@ private fun PlayerContent(
                                 },
                                 tint = if (videoRepeatMode != 0) c.accent
                                     else Color.White,
-                                modifier = Modifier.size(24.dp))
+                                modifier = Modifier.size(22.dp))
                             if (videoRepeatMode == 2) {
                                 RepeatOneBadge(
                                     Modifier.align(Alignment.TopEnd)
-                                        .padding(top = 3.dp, end = 3.dp),
+                                        .padding(top = 4.dp, end = 4.dp),
                                     accent = c.accent, ring = Color.Black,
                                 )
                             }
                             if (videoRepeatMode != 0) {
                                 Box(
                                     Modifier.align(Alignment.BottomCenter)
+                                        .padding(bottom = 4.dp)
                                         .size(4.dp).clip(CircleShape)
                                         .background(c.accent),
                                 )
@@ -1000,8 +1006,14 @@ private fun PlayerContent(
                 // Tap cycles off -> repeat all -> repeat one -> off,
                 // like every standard audio player. Red when active,
                 // small "1" badge for repeat-one. Persisted.
+                // Visible button box: the "1" badge is inset INSIDE
+                // this box (never overlaid past its edge), so it can
+                // never look like it escaped the button.
                 Box(
-                    Modifier.size(44.dp).clickable {
+                    Modifier.size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.raised)
+                        .clickable {
                         repeatMode = (repeatMode + 1) % 3
                         Prefs(context).repeatMode = repeatMode
                         player?.repeatMode = when (repeatMode) {
@@ -1028,18 +1040,19 @@ private fun PlayerContent(
                             else -> "Repeat off"
                         },
                         tint = if (repeatMode != 0) c.accent else c.secondaryInk,
-                        modifier = Modifier.size(26.dp))
+                        modifier = Modifier.size(22.dp))
                     if (repeatMode == 2) {
                         RepeatOneBadge(
                             Modifier.align(Alignment.TopEnd)
-                                .padding(top = 3.dp, end = 3.dp),
-                            accent = c.accent, ring = c.canvas,
+                                .padding(top = 4.dp, end = 4.dp),
+                            accent = c.accent, ring = c.raised,
                         )
                     }
                     if (repeatMode != 0) {
-                        // Active dot under the icon (Spotify-style).
+                        // Active dot inside the button box.
                         Box(
                             Modifier.align(Alignment.BottomCenter)
+                                .padding(bottom = 4.dp)
                                 .size(4.dp).clip(CircleShape)
                                 .background(c.accent),
                         )
