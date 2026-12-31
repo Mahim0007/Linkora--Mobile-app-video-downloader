@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Share
@@ -82,6 +83,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,6 +94,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.ui.PlayerView
@@ -98,6 +102,7 @@ import app.linkora.data.DownloadItem
 import app.linkora.data.MediaKind
 import app.linkora.data.Prefs
 import app.linkora.player.AudioController
+import app.linkora.player.VideoPip
 import app.linkora.theme.LocalLinkoraColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -267,18 +272,52 @@ private fun VideoPlayerHost(
     DisposableEffect(item.id) {
         // Don't let background audio talk over the video.
         AudioController.pauseIfPlaying()
-        // Video must never keep playing off-screen: pause as soon as
-        // the app leaves the foreground (Home button, app switch,
-        // screen off). No auto-resume - user taps play on return.
-        // Audio is different: it continues via PlaybackService.
+        // Picture-in-picture: leaving the app while this video
+        // plays shrinks it into the floating mini-player instead
+        // of pausing (Kaiser's YouTube-Premium-style request,
+        // superseding pause-on-leave for playing video). Keep
+        // the system's PiP params fresh: aspect from the real
+        // video size, play/pause action, auto-enter on Android
+        // 12+ only while actually playing.
         val activity = context as? ComponentActivity
+        VideoPip.register(player)
+        player.videoSize.takeIf { it.width > 0 }?.let {
+            VideoPip.setVideoSize(
+                it.width, it.height, it.unappliedRotationDegrees)
+        }
+        activity?.let { VideoPip.updateParams(it) }
+        val pipListener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                VideoPip.setVideoSize(
+                    videoSize.width, videoSize.height,
+                    videoSize.unappliedRotationDegrees)
+                activity?.let { VideoPip.updateParams(it) }
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                activity?.let { VideoPip.updateParams(it) }
+            }
+        }
+        player.addListener(pipListener)
+        // Pause when the app leaves the foreground UNLESS the
+        // video is going into / already in PiP. Paused video,
+        // PiP disabled in system settings, or old Android: pause
+        // exactly as before. onStop still always pauses, which
+        // covers dismissing the PiP window and screen-off; PiP
+        // itself only pauses the activity, never stops it.
+        // Audio is different: it continues via PlaybackService.
         val observer = object : DefaultLifecycleObserver {
-            override fun onPause(owner: LifecycleOwner) { player.pause() }
+            override fun onPause(owner: LifecycleOwner) {
+                if (!VideoPip.shouldKeepPlaying(activity)) player.pause()
+            }
             override fun onStop(owner: LifecycleOwner) { player.pause() }
         }
         activity?.lifecycle?.addObserver(observer)
         onDispose {
             activity?.lifecycle?.removeObserver(observer)
+            player.removeListener(pipListener)
+            VideoPip.unregister(player)
+            // No video on screen anymore: auto-enter off.
+            activity?.let { VideoPip.updateParams(it) }
             // Leaving the player screen (back / tab switch): stop the
             // video completely, including its audio track.
             player.pause()
@@ -426,6 +465,13 @@ private fun PlayerContent(
     // Proper fullscreen: landscape lock + immersive system bars,
     // restored on exit or when leaving the screen.
     val activity = context as? Activity
+    // PiP mini-player: video-only UI; drop fullscreen so the
+    // window is not landscape-locked/immersive while floating,
+    // and returning from PiP lands in the normal player.
+    val inPip = VideoPip.inPip && item.kind == MediaKind.VIDEO
+    LaunchedEffect(inPip) {
+        if (inPip && fullscreen) fullscreen = false
+    }
     // Tell MainActivity so it hides the bottom nav and drops the
     // safe-area padding - otherwise the Scaffold bar stays visible
     // under the video and it is not true fullscreen.
@@ -483,6 +529,32 @@ private fun PlayerContent(
             delay(3500)
             showFsControls = false
         }
+    }
+
+    if (inPip) {
+        // Floating mini-player: just the video, filling the PiP
+        // window. No tap layer - the system owns taps here
+        // (expand back to the app) and shows the play/pause
+        // RemoteAction from VideoPip params.
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        this.player = player
+                        useController = false
+                        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                    }
+                },
+                update = { it.player = player },
+                onRelease = { it.player = null },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        return
     }
 
     if (fullscreen && item.kind == MediaKind.VIDEO) {
@@ -629,7 +701,17 @@ private fun PlayerContent(
         if (item.kind == MediaKind.VIDEO) {
           Box(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(20.dp)).background(Color.Black),
+                .clip(RoundedCornerShape(20.dp)).background(Color.Black)
+                // Shrink-animation origin for PiP entry.
+                .onGloballyPositioned { coords ->
+                    if (!VideoPip.inPip) {
+                        val b = coords.boundsInWindow()
+                        VideoPip.sourceRect = android.graphics.Rect(
+                            b.left.toInt(), b.top.toInt(),
+                            b.right.toInt(), b.bottom.toInt(),
+                        )
+                    }
+                },
           ) {
             AndroidView(
                 factory = { ctx ->
@@ -932,6 +1014,35 @@ private fun PlayerContent(
                     Spacer(Modifier.width(7.dp))
                     Text("Fullscreen", color = c.ink,
                         fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+                // Mini-player (PiP): shrink now, or it happens
+                // automatically when leaving the app while playing.
+                if (activity != null && VideoPip.isSupported(activity)) {
+                    Row(
+                        Modifier.weight(1.1f).clip(RoundedCornerShape(12.dp))
+                            .background(c.raised)
+                            .clickable {
+                                if (!VideoPip.enter(activity, force = true)) {
+                                    Toast.makeText(
+                                        context,
+                                        "Mini-player is off for Linkora in phone settings",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }
+                            .padding(vertical = 11.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Filled.PictureInPictureAlt,
+                            "Mini player", tint = c.ink,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text("Mini", color = c.ink,
+                            fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
                 }
             }
             Spacer(Modifier.height(14.dp))
