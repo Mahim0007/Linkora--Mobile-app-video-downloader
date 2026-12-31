@@ -348,7 +348,8 @@ fun ProfileScreen(
     onChangePassword: (suspend (String, String) -> Result<Unit>)? = null,
     onDeleteAccount: (suspend (String) -> Result<Unit>)? = null,
     onAccountDeleted: () -> Unit = {},
-    /** Stored avatar seed (account email); null = derive from email. */
+    /** Avatar seed: account email when signed in, phone-tied guest
+     *  seed when browsing as guest. */
     avatarSeed: String? = null,
 ) {
     val c = LocalLinkoraColors.current
@@ -414,8 +415,10 @@ fun ProfileScreen(
                         .border(1.dp, c.border, RoundedCornerShape(24.dp)).padding(26.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // Generic guest avatar (no seed = guest look).
-                    UserAvatar(seed = null, modifier = Modifier.size(84.dp))
+                    // This phone's own guest avatar — the same one
+                    // shown in the Home header, and the same after
+                    // uninstall + reinstall on this phone.
+                    UserAvatar(seed = avatarSeed, modifier = Modifier.size(84.dp))
                     Spacer(Modifier.height(16.dp))
                     Text("Browsing as guest", color = c.ink, fontWeight = FontWeight.ExtraBold,
                         fontSize = 20.sp)
