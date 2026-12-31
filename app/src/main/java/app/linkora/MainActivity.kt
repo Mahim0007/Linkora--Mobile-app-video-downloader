@@ -591,6 +591,8 @@ private fun LinkoraRoot(
                                 app.db.setFavorite(item.id, !item.favorite)
                                 app.engine.refresh()
                             },
+                            defaultQuality = app.prefs.defaultQuality,
+                            defaultAudio = app.prefs.defaultAudio,
                             hasServer = app.api.hasServer,
                             onSearch = { app.api.search(it) },
                             onQueuePlaylist = { playlist, entries, kind ->
