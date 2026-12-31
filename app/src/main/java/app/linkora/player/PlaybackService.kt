@@ -218,4 +218,48 @@ object AudioController {
             if (it.isPlaying) it.pause()
         }
     }
+
+    /**
+     * Items were deleted from the library. If the currently playing
+     * (or paused) track is one of them, playback must stop NOW -
+     * otherwise the deleted MP3 keeps playing in the background from
+     * the already-open file even though it is gone from the app
+     * (Kaiser's report). Queue is cleared and the service stopped so
+     * the media notification goes away too. Deleted items that are
+     * only queued (next/previous) are removed from the queue so they
+     * can never start playing later.
+     *
+     * Safe to call from any thread; MediaController work is posted
+     * to the main looper. If no controller is connected nothing can
+     * be playing (playback only starts through this controller, in
+     * this process), so there is nothing to stop.
+     */
+    fun onItemsDeleted(context: Context, ids: Collection<Long>) {
+        if (ids.isEmpty()) return
+        val idSet = ids.map { it.toString() }.toSet()
+        val appContext = context.applicationContext
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            val controller = cached?.takeIf { it.isConnected }
+                ?: return@post
+            runCatching {
+                val currentId = controller.currentMediaItem?.mediaId
+                if (currentId != null && currentId in idSet) {
+                    controller.pause()
+                    controller.stop()
+                    controller.clearMediaItems()
+                    // Notification + service gone, not just silent.
+                    appContext.stopService(
+                        Intent(appContext, PlaybackService::class.java))
+                } else {
+                    // Remove deleted tracks from the queue, highest
+                    // index first so earlier indices stay valid.
+                    for (i in controller.mediaItemCount - 1 downTo 0) {
+                        if (controller.getMediaItemAt(i).mediaId in idSet) {
+                            controller.removeMediaItem(i)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
