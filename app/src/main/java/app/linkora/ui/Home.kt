@@ -123,7 +123,9 @@ fun HomeScreen(
     },
     onQueuePlaylist: (PlaylistInfo, List<PlaylistItem>, MediaKind) -> Unit =
         { _, _, _ -> },
-    /** Signed-in user's avatar seed; null = guest person icon. */
+    /** Header avatar seed: account email when signed in, otherwise
+     *  the phone-tied guest seed, so a cartoon avatar shows from the
+     *  first entry. Null (person icon) only as a last-resort fallback. */
     avatarSeed: String? = null,
 ) {
     val c = LocalLinkoraColors.current
