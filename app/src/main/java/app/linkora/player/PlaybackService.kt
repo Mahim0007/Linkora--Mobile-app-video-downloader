@@ -50,6 +50,15 @@ class PlaybackService : MediaSessionService() {
             )
             .setHandleAudioBecomingNoisy(true)
             .build()
+        // Restore persisted repeat mode (0=off, 1=all, 2=one) so
+        // background playback repeats even before the UI reconnects.
+        player.repeatMode = when (
+            app.linkora.data.Prefs(this).repeatMode
+        ) {
+            1 -> androidx.media3.common.Player.REPEAT_MODE_ALL
+            2 -> androidx.media3.common.Player.REPEAT_MODE_ONE
+            else -> androidx.media3.common.Player.REPEAT_MODE_OFF
+        }
         val openApp = PendingIntent.getActivity(
             this, 0,
             Intent(this, MainActivity::class.java).apply {
