@@ -192,6 +192,11 @@ class DownloadEngine(
      */
     fun delete(item: DownloadItem, deleteFile: Boolean = true) {
         val fresh = db.get(item.id) ?: item
+        // If this track is playing in the background, stop it before
+        // the file/entry disappears - a deleted MP3 must not keep
+        // playing from the notification queue.
+        app.linkora.player.AudioController
+            .onItemsDeleted(context, listOf(fresh.id))
         deleted += fresh.id
         clearStarting(fresh.id)
         paused -= fresh.id
