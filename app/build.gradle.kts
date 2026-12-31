@@ -12,8 +12,8 @@ android {
         applicationId = "app.linkora"
         minSdk = 24
         targetSdk = 35
-        versionCode = 24
-        versionName = "1.3.8"
+        versionCode = 25
+        versionName = "1.3.9"
         // Only ship the ABIs real phones use -> smaller APK
         ndk {
             // Emulator CI passes -PtestAbi=x86_64 so the release APK can
