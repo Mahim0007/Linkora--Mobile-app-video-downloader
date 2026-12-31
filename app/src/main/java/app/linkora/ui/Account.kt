@@ -17,7 +17,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -46,6 +51,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -771,9 +777,12 @@ fun SettingsScreen(
     var quality by remember { mutableStateOf(prefs.defaultQuality) }
     var audio by remember { mutableStateOf(prefs.defaultAudio) }
     var server by remember { mutableStateOf(prefs.serverUrl) }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
 
     LazyColumn(
-        Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 20.dp),
+        state = listState,
+        modifier = Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -837,23 +846,50 @@ fun SettingsScreen(
             Text("App theme", color = c.ink, fontWeight = FontWeight.SemiBold,
                 fontSize = 15.5.sp)
             Spacer(Modifier.height(12.dp))
-            Row(
+            // Animated segmented control: the selected pill slides to the
+            // tapped option (Dark / Light / System) instead of snapping.
+            BoxWithConstraints(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.raised)
                     .padding(5.dp),
             ) {
-                ThemeMode.entries.forEach { mode ->
-                    val sel = themeMode == mode
-                    Box(
-                        Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(12.dp))
-                            .background(if (sel) c.surface else Color.Transparent)
-                            .clickable { onThemeChange(mode) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            mode.name.lowercase().replaceFirstChar { it.uppercase() },
-                            fontWeight = FontWeight.Bold, fontSize = 14.sp,
-                            color = if (sel) c.ink else c.secondaryInk,
-                        )
+                val modes = ThemeMode.entries
+                val segW = maxWidth / modes.size
+                val selIndex = modes.indexOf(themeMode).coerceAtLeast(0)
+                val pillX by animateDpAsState(
+                    targetValue = segW * selIndex,
+                    animationSpec = spring(dampingRatio = 0.75f, stiffness = 420f),
+                    label = "themePill",
+                )
+                Box(
+                    Modifier.offset(x = pillX).width(segW).height(48.dp)
+                        .clip(RoundedCornerShape(12.dp)).background(c.surface)
+                        .border(1.dp, c.border, RoundedCornerShape(12.dp)),
+                )
+                Row(Modifier.fillMaxWidth()) {
+                    modes.forEach { mode ->
+                        val sel = themeMode == mode
+                        Box(
+                            Modifier.weight(1f).height(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onThemeChange(mode)
+                                    // Tapping System smooth-scrolls the
+                                    // settings list to the Appearance
+                                    // section (item index 2).
+                                    if (mode == ThemeMode.SYSTEM) {
+                                        scope.launch {
+                                            listState.animateScrollToItem(2)
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                mode.name.lowercase().replaceFirstChar { it.uppercase() },
+                                fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                                color = if (sel) c.ink else c.secondaryInk,
+                            )
+                        }
                     }
                 }
             }
