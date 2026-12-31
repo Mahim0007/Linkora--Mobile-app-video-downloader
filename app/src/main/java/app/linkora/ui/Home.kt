@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -57,6 +58,7 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -78,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.text.TextStyle
@@ -169,6 +172,7 @@ fun HomeScreen(
     recent: List<DownloadItem>,
     onOpenLibrary: () -> Unit,
     onOpenProfile: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     onToggleTheme: () -> Unit,
     onPlayItem: (DownloadItem) -> Unit,
     onShareItem: (DownloadItem) -> Unit = {},
@@ -204,6 +208,9 @@ fun HomeScreen(
     // so without this the tap looks like it did nothing).
     var pendingSearchSheet by remember { mutableStateOf(false) }
     var resolvingUrl by remember { mutableStateOf<String?>(null) }
+    // Settings gear spins on tap, then Settings slides in.
+    val gearRotation = remember { Animatable(0f) }
+    var gearBusy by remember { mutableStateOf(false) }
 
     // Back clears search results/query before leaving Home; format,
     // playlist and options sheets handle their own back first.
@@ -258,6 +265,23 @@ fun HomeScreen(
             ) {
                 Wordmark()
                 Row {
+                    IconCircle(
+                        Icons.Filled.Settings,
+                        rotation = gearRotation.value,
+                    ) {
+                        if (!gearBusy) {
+                            gearBusy = true
+                            scope.launch {
+                                gearRotation.animateTo(
+                                    gearRotation.value + 180f,
+                                    tween(380, easing = FastOutSlowInEasing),
+                                )
+                                gearBusy = false
+                                onOpenSettings()
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
                     IconCircle(if (c.isDark) Icons.Filled.LightMode else Icons.Filled.DarkMode) { onToggleTheme() }
                     Spacer(Modifier.width(10.dp))
                     if (avatarSeed != null) {
@@ -558,14 +582,24 @@ fun HomeScreen(
 }
 
 @Composable
-private fun IconCircle(icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+private fun IconCircle(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    rotation: Float = 0f,
+    onClick: () -> Unit,
+) {
     val c = LocalLinkoraColors.current
     Box(
         Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(c.surface)
             .border(1.dp, c.border, RoundedCornerShape(14.dp))
             .clickable { onClick() },
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, null, tint = c.ink, modifier = Modifier.size(21.dp)) }
+    ) {
+        Icon(
+            icon, null, tint = c.ink,
+            modifier = Modifier.size(21.dp)
+                .graphicsLayer { rotationZ = rotation },
+        )
+    }
 }
 
 /** Resolution token from a format detail ("1080p \u00b7 60fps" -> "1080p"). */
