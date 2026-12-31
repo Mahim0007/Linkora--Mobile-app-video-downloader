@@ -1,0 +1,75 @@
+/* Hallmark · theme: custom (Linkora Studio Graphite + Warm Paper) · genre: atmospheric · job: download */
+/* critique: Real Figma design tokens and exported dark/light app screens lead; zero invented metrics or decorative chrome. */
+
+:root {
+  --bg-canvas: #101012;
+  --bg-surface: #17171a;
+  --bg-raised: #212126;
+  --bg-subtle: #2a2a30;
+
+  --ink-primary: #f4f4f5;
+  --ink-secondary: #a1a1aa;
+  --ink-muted: #8a8a95;
+
+  --accent: #d92d20;
+  --accent-hover: #e5392c;
+  --accent-soft: #3a1714;
+  --accent-border: rgba(240, 68, 56, 0.36);
+  --on-accent: #fffaf9;
+
+  --success: #3ecf8e;
+  --success-soft: rgba(62, 207, 142, 0.14);
+
+  --border: #2a2a30;
+  --border-strong: #3a3a43;
+
+  --brand-yt: #ff2d2d;
+  --brand-ig: #e1306c;
+  --brand-fb: #1877f2;
+  --brand-x: #d4d4d8;
+  --brand-rd: #ff4500;
+
+  --logo-a: #ff2d55;
+  --logo-b: #d81b60;
+
+  --shadow-device: 0 32px 80px rgba(0, 0, 0, 0.65);
+  --shadow-card: 0 16px 40px rgba(0, 0, 0, 0.35);
+
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --container: 1160px;
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 24px;
+  --radius-xl: 32px;
+  --radius-pill: 999px;
+}
+
+[data-theme="light"] {
+  --bg-canvas: #f6f5f2;
+  --bg-surface: #fdfcfa;
+  --bg-raised: #efeee9;
+  --bg-subtle: #e7e5de;
+
+  --ink-primary: #17171a;
+  --ink-secondary: #55555e;
+  --ink-muted: #6c6c76;
+
+  --accent: #c9241b;
+  --accent-hover: #b31d15;
+  --accent-soft: #fdecea;
+  --accent-border: rgba(224, 52, 43, 0.32);
+  --on-accent: #fffaf9;
+
+  --success: #12805c;
+  --success-soft: rgba(18, 128, 92, 0.12);
+
+  --border: #e3e1d9;
+  --border-strong: #cfcdc4;
+
+  --brand-x: #17171a;
+
+  --shadow-device: 0 28px 70px rgba(23, 23, 26, 0.16);
+  --shadow-card: 0 12px 32px rgba(23, 23, 26, 0.08);
+}

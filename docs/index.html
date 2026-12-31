@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Linkora: Save video &amp; audio from any link</title>
+  <meta name="description" content="Download 4K video and MP3 320k audio from YouTube, Instagram, Facebook, X, and Reddit on Android. No ads, no account needed.">
+  <meta name="theme-color" content="#101012">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap nav-inner">
+      <a class="brand" href="#top" aria-label="Linkora home">
+        <svg class="brand-mark" viewBox="0 0 108 108" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="linkoraGrad" x1="0" y1="0" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#FF2D55"/>
+              <stop offset="100%" stop-color="#D81B60"/>
+            </linearGradient>
+          </defs>
+          <rect x="4" y="4" width="100" height="100" rx="28" fill="url(#linkoraGrad)"/>
+          <g transform="rotate(-45 54 38)">
+            <rect x="14" y="30" width="44" height="16" rx="8" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round"/>
+            <rect x="50" y="30" width="44" height="16" rx="8" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round"/>
+          </g>
+          <path d="M50 56H58V68H66L54 82L42 68H50V56Z" fill="#FFFFFF"/>
+          <path d="M30 78V88C30 91.3137 32.6863 94 36 94H72C75.3137 94 78 91.3137 78 88V78" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round"/>
+        </svg>
+        <span>Linkora</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#screens">Screens</a>
+        <a href="#themes">Themes</a>
+        <a href="#install">Install</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button class="icon-btn" id="themeToggle" type="button" aria-label="Switch color theme">
+          <svg id="themeIcon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+        </button>
+        <a class="btn-primary nav-cta" data-apk-link href="https://github.com/Mahim0007/Linkora--Mobile-app-video-downloader/releases/latest/download/app-release.apk">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          <span>Download APK</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <h1 class="hero-title">Save any clip. Play it offline.</h1>
+          <p class="hero-lead">
+            Save 4K video and MP3 320k audio from five platforms, zero ads.
+          </p>
+
+          <div class="hero-actions">
+            <a class="btn-primary" data-apk-link href="https://github.com/Mahim0007/Linkora--Mobile-app-video-downloader/releases/latest/download/app-release.apk">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+              <span>Download for Android</span>
+            </a>
+            <a class="btn-ghost" href="https://github.com/Mahim0007/Linkora--Mobile-app-video-downloader/releases/latest" target="_blank" rel="noopener noreferrer">
+              Release notes
+            </a>
+          </div>
+
+          <div class="release-meta" aria-live="polite">
+            <span data-release-version>v1.4.0</span>
+            <span data-release-size>54.8 MB installer</span>
+            <span>Android 7.0+ (arm64-v8a)</span>
+            <span>No ads or login</span>
+          </div>
+
+          <div class="platform-row" aria-label="Supported platforms">
+            <span class="platform-chip chip-yt">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.5 12 3.5 12 3.5s-7.5 0-9.4.6A3 3 0 0 0 .5 6.2 31.4 31.4 0 0 0 0 12a31.4 31.4 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.6 9.4.6 9.4.6s7.5 0 9.4-.6a3 3 0 0 0 2.1-2.1A31.4 31.4 0 0 0 24 12a31.4 31.4 0 0 0-.5-5.8zM9.6 15.6V8.4l6.3 3.6-6.3 3.6z"/></svg>
+              YouTube
+            </span>
+            <span class="platform-chip chip-ig">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1" fill="currentColor"/></svg>
+              Instagram
+            </span>
+            <span class="platform-chip chip-fb">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13.5 22v-8.2h2.8l.4-3.2h-3.2V8.6c0-.9.3-1.6 1.6-1.6h1.7V4.1c-.3 0-1.3-.1-2.5-.1-2.5 0-4.1 1.5-4.1 4.2v2.4H7.5v3.2h2.7V22h3.3z"/></svg>
+              Facebook
+            </span>
+            <span class="platform-chip chip-x">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.2 2H21l-6.1 7L22 22h-5.6l-4.4-5.7L7 22H4.2l6.5-7.4L2 2h5.7l4 5.2L18.2 2zm-1 18h1.6L6.9 3.9H5.2L17.2 20z"/></svg>
+              X
+            </span>
+            <span class="platform-chip chip-rd">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="13" r="8"/><circle cx="9.2" cy="12.5" r="1.2" fill="#101012"/><circle cx="14.8" cy="12.5" r="1.2" fill="#101012"/></svg>
+              Reddit
+            </span>
+          </div>
+        </div>
+
+        <div class="hero-stage">
+          <figure class="hero-shot">
+            <img id="heroPreview" src="./assets/home-dark.png" data-screen="home" alt="Linkora Android home screen showing YouTube link preview and quick download controls" width="393" height="852">
+          </figure>
+          <div class="stage-tabs" role="tablist" aria-label="App screen preview">
+            <button class="stage-tab" type="button" role="tab" aria-selected="true" data-target="home">Grab</button>
+            <button class="stage-tab" type="button" role="tab" aria-selected="false" data-target="format">Quality</button>
+            <button class="stage-tab" type="button" role="tab" aria-selected="false" data-target="library">Library</button>
+            <button class="stage-tab" type="button" role="tab" aria-selected="false" data-target="audio">Audio</button>
+            <button class="stage-tab" type="button" role="tab" aria-selected="false" data-target="video">Video</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 class="section-title">Built like studio gear, not an ad trap.</h2>
+          <p class="section-sub">Everything runs on your phone. History, favorites, and files stay local.</p>
+        </div>
+
+        <div class="cap-grid">
+          <article class="cap-item">
+            <h3>Instant clipboard grab</h3>
+            <p>Copy a link in any app and open Linkora. Preview, duration, and 4K or MP3 choices appear immediately.</p>
+          </article>
+
+          <article class="cap-item">
+            <h3>4K video &amp; MP3 320k</h3>
+            <p>Pick 2160p, 1080p, 720p, or 360p MP4, or pull studio-grade MP3 and M4A tracks on-device with FFmpeg.</p>
+          </article>
+
+          <article class="cap-item">
+            <h3>Background audio player</h3>
+            <p>Play extracted songs screen-off with lock-screen controls, interactive waveform scrub, repeat, and speed control.</p>
+          </article>
+
+          <article class="cap-item">
+            <h3>Crash-proof batch queue</h3>
+            <p>Queue full playlists with pause, resume, and bounded concurrency that survives restarts on 2 GB RAM phones.</p>
+          </article>
+
+          <article class="cap-item">
+            <h3>Offline video &amp; PiP</h3>
+            <p>Watch saved clips offline with -10/+10 seek, fullscreen, Picture-in-Picture, and one-tap MP3 extraction.</p>
+          </article>
+
+          <article class="cap-item">
+            <h3>Private by default</h3>
+            <p>Zero ads, zero trackers, no forced sign-up. Save directly to Gallery or keep everything in your local library.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="screens">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 class="section-title">Every screen, made for thumbs.</h2>
+          <p class="section-sub">Real Linkora screens designed for fast one-handed saving and offline playback.</p>
+        </div>
+
+        <div class="gallery-grid">
+          <figure class="screen-figure">
+            <div class="screen-shot">
+              <img src="./assets/format-dark.png" data-screen="format" alt="Format and quality selector showing 4K, 1080p, 720p, and MP3 320 kbps options" loading="lazy" width="393" height="852">
+            </div>
+            <figcaption>
+              <strong>Format &amp; quality sheet</strong>
+              <span>Pick video resolution or switch to MP3 / M4A in one tap.</span>
+            </figcaption>
+          </figure>
+
+          <figure class="screen-figure">
+            <div class="screen-shot">
+              <img src="./assets/queue-dark.png" data-screen="queue" alt="Active download screen with circular progress ring and queued items" loading="lazy" width="393" height="852">
+            </div>
+            <figcaption>
+              <strong>Live queue control</strong>
+              <span>Track speed, pause or resume, and manage upcoming files.</span>
+            </figcaption>
+          </figure>
+
+          <figure class="screen-figure">
+            <div class="screen-shot">
+              <img src="./assets/audio-dark.png" data-screen="audio" alt="Studio audio player with tape deck VU meter and interactive waveform" loading="lazy" width="393" height="852">
+            </div>
+            <figcaption>
+              <strong>Studio audio player</strong>
+              <span>Tape-deck cover, live waveform scrub, and background playback.</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="themes">
+      <div class="wrap theme-split">
+        <div>
+          <h2 class="section-title">Studio Graphite &amp; Warm Paper.</h2>
+          <p class="section-sub">
+            Switch between deep OLED dark mode and crisp daylight paper without blinding contrast. Try it on this page right now.
+          </p>
+          <div class="theme-toggle-row" role="group" aria-label="Choose page theme">
+            <button class="theme-pill" type="button" data-set-theme="dark" aria-pressed="true">Studio Graphite</button>
+            <button class="theme-pill" type="button" data-set-theme="light" aria-pressed="false">Warm Paper</button>
+          </div>
+        </div>
+
+        <div class="theme-pair">
+          <img src="./assets/home-dark.png" alt="Linkora in Studio Graphite dark theme" loading="lazy" width="393" height="852">
+          <img src="./assets/home-light.png" alt="Linkora in Warm Paper light theme" loading="lazy" width="393" height="852">
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="install">
+      <div class="wrap">
+        <div class="download-band">
+          <div class="download-cta-col">
+            <h2>Get Linkora on your phone.</h2>
+            <p>
+              Direct signed APK from GitHub Releases. Future updates install inside the app while keeping your files and history intact.
+            </p>
+            <a class="btn-accent" data-apk-link href="https://github.com/Mahim0007/Linkora--Mobile-app-video-downloader/releases/latest/download/app-release.apk">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+              <span>Download Linkora APK</span>
+            </a>
+            <div class="download-specs">
+              <span data-release-version>v1.4.0</span>
+              <span data-release-size>54.8 MB</span>
+              <span>arm64-v8a</span>
+              <span>Signed release</span>
+            </div>
+          </div>
+
+          <ol class="install-steps">
+            <li>
+              <span class="step-num">01</span>
+              <div>
+                <strong>Download the APK file</strong>
+                <span>Tap Download Linkora APK above to save the signed Android installer.</span>
+              </div>
+            </li>
+            <li>
+              <span class="step-num">02</span>
+              <div>
+                <strong>Allow install from your browser</strong>
+                <span>If Android asks, toggle Allow from this source once to finish installing.</span>
+              </div>
+            </li>
+            <li>
+              <span class="step-num">03</span>
+              <div>
+                <strong>Copy any link and open Linkora</strong>
+                <span>Pick 4K, 1080p, or MP3 320k. Auto-updates handle every newer release.</span>
+              </div>
+            </li>
+          </ol>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <a class="brand" href="#top">
+        <svg class="brand-mark" viewBox="0 0 108 108" fill="none" aria-hidden="true">
+          <rect x="4" y="4" width="100" height="100" rx="28" fill="url(#linkoraGrad)"/>
+          <g transform="rotate(-45 54 38)">
+            <rect x="14" y="30" width="44" height="16" rx="8" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round"/>
+            <rect x="50" y="30" width="44" height="16" rx="8" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round"/>
+          </g>
+          <path d="M50 56H58V68H66L54 82L42 68H50V56Z" fill="#FFFFFF"/>
+          <path d="M30 78V88C30 91.3137 32.6863 94 36 94H72C75.3137 94 78 91.3137 78 88V78" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round"/>
+        </svg>
+        <span>Linkora</span>
+      </a>
+
+      <div class="footer-links">
+        <a href="https://github.com/Mahim0007/Linkora--Mobile-app-video-downloader" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/Mahim0007/Linkora--Mobile-app-video-downloader/releases" target="_blank" rel="noopener noreferrer">All releases</a>
+        <a href="https://github.com/Mahim0007/Linkora--Mobile-app-video-downloader/blob/main/docs/security-checklist.md" target="_blank" rel="noopener noreferrer">Security</a>
+      </div>
+
+      <p class="footer-note">
+        Linkora Studio Edition. Made in Dhaka, Bangladesh. Save only content you own or have permission to download.
+      </p>
+    </div>
+  </footer>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
