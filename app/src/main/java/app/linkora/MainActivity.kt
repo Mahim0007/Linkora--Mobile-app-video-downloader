@@ -70,6 +70,8 @@ import app.linkora.data.Platform
 import app.linkora.download.DownloadService
 import app.linkora.download.PublicDownloads
 import app.linkora.net.ResolveResult
+import app.linkora.player.AudioController
+import app.linkora.player.PlaybackService
 import app.linkora.player.VideoPip
 import app.linkora.theme.LinkoraTheme
 import app.linkora.theme.LocalLinkoraColors
@@ -104,6 +106,7 @@ class MainActivity : ComponentActivity() {
 
     private var sharedLink by mutableStateOf<String?>(null)
     private var openLibrary by mutableStateOf(false)
+    private var openPlayer by mutableStateOf(false)
 
     private val notifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -124,6 +127,9 @@ class MainActivity : ComponentActivity() {
         openLibrary = intent?.getBooleanExtra(
             DownloadService.EXTRA_OPEN_LIBRARY, false
         ) == true
+        openPlayer = intent?.getBooleanExtra(
+            PlaybackService.EXTRA_OPEN_PLAYER, false
+        ) == true
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
@@ -140,9 +146,10 @@ class MainActivity : ComponentActivity() {
             // Safe-area padding lives in LinkoraRoot so video
             // fullscreen can drop it and fill the whole screen.
             LinkoraRoot(
-                app, sharedLink, openLibrary,
+                app, sharedLink, openLibrary, openPlayer,
                 onSharedConsumed = { sharedLink = null },
                 onLibraryOpened = { openLibrary = false },
+                onPlayerOpened = { openPlayer = false },
             )
         }
     }
@@ -187,6 +194,11 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(DownloadService.EXTRA_OPEN_LIBRARY, false)) {
             openLibrary = true
         }
+        // Audio notification tap while the app is already running
+        // (warm start): same Player navigation as cold start.
+        if (intent.getBooleanExtra(PlaybackService.EXTRA_OPEN_PLAYER, false)) {
+            openPlayer = true
+        }
     }
 
     private fun extractSharedLink(intent: Intent?): String? {
@@ -201,8 +213,10 @@ private fun LinkoraRoot(
     app: LinkoraApp,
     sharedLink: String?,
     openLibrary: Boolean,
+    openPlayer: Boolean,
     onSharedConsumed: () -> Unit,
     onLibraryOpened: () -> Unit,
+    onPlayerOpened: () -> Unit,
 ) {
     var themeMode by remember { mutableStateOf(app.prefs.themeMode) }
     LinkoraTheme(themeMode) {
@@ -386,7 +400,7 @@ private fun LinkoraRoot(
             if (sharedLink != null) {
                 resolve(sharedLink)
                 onSharedConsumed()
-            } else if (!openLibrary) {
+            } else if (!openLibrary && !openPlayer) {
                 checkClipboard()
             }
         }
@@ -413,6 +427,30 @@ private fun LinkoraRoot(
                 screen = Screen.MAIN
                 tab = Tab.LIBRARY
                 onLibraryOpened()
+            }
+        }
+        // Audio playback notification tap -> Player tab, showing
+        // the track that is actually playing. The UI's `playing`
+        // state can be stale (queue advanced from the notification)
+        // or empty (activity recreated while audio kept playing),
+        // so sync it from the media controller's current item
+        // before landing. Playback itself is untouched: the player
+        // screen sees the same queue/song loaded and leaves it be.
+        LaunchedEffect(openPlayer, screen) {
+            if (openPlayer && screen != Screen.SPLASH && screen != Screen.ONBOARDING) {
+                AudioController.connect(context) { controller ->
+                    val currentId = controller.currentMediaItem
+                        ?.mediaId?.toLongOrNull()
+                    if (currentId != null) {
+                        app.db.all().firstOrNull {
+                            it.id == currentId &&
+                                it.state == DownloadState.DONE
+                        }?.let { playing = it }
+                    }
+                }
+                screen = Screen.MAIN
+                tab = Tab.PLAYER
+                onPlayerOpened()
             }
         }
 
