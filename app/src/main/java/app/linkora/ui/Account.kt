@@ -71,6 +71,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -80,6 +81,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import app.linkora.BuildConfig
 import app.linkora.data.Prefs
 import app.linkora.net.AccountActivity
@@ -135,7 +139,11 @@ fun AuthScreen(
         email.trim().contains("@") && emailsMatch &&
             password.length >= 10 && passwordsMatch
     } else {
-        email.trim().contains("@") && password.length >= 10
+        // Sign-in must not enforce the create-account length rule:
+        // an existing (e.g. older/shorter) password would otherwise
+        // leave the button dead with no explanation. The server
+        // decides whether the password is right.
+        email.trim().contains("@") && password.isNotEmpty()
     }
 
     // Scrollable column (not one giant LazyColumn item) + imePadding:
@@ -150,7 +158,8 @@ fun AuthScreen(
             Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = c.ink,
-                    modifier = Modifier.size(26.dp).clickable { onBack() })
+                    modifier = Modifier.size(40.dp).clip(CircleShape)
+                        .clickable { onBack() }.padding(7.dp))
                 Spacer(Modifier.width(14.dp))
                 Wordmark()
             }
@@ -178,7 +187,7 @@ fun AuthScreen(
                     Box(
                         Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(12.dp))
                             .background(if (sel) c.surface else Color.Transparent)
-                            .clickable { create = isCreate },
+                            .clickable(enabled = !busy) { create = isCreate },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(label, fontWeight = FontWeight.Bold, fontSize = 14.5.sp,
@@ -220,7 +229,7 @@ fun AuthScreen(
                 Text("Password", color = c.ink, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 if (!create) Text("Forgot Password", color = c.accent, fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clickable { showForgot = true }
+                    modifier = Modifier.clickable(enabled = !busy) { showForgot = true }
                         .padding(4.dp))
             }
             Spacer(Modifier.height(8.dp))
@@ -312,7 +321,7 @@ fun AuthScreen(
             Box(
                 Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(16.dp))
                     .border(1.5.dp, c.border, RoundedCornerShape(16.dp))
-                    .clickable { onGuest() },
+                    .clickable(enabled = !busy) { onGuest() },
                 contentAlignment = Alignment.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -416,14 +425,16 @@ fun ProfileScreen(
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = c.ink,
-                    modifier = Modifier.size(26.dp).clickable { onBack() })
+                    modifier = Modifier.size(40.dp).clip(CircleShape)
+                        .clickable { onBack() }.padding(7.dp))
                 Spacer(Modifier.width(14.dp))
                 Text("Profile", color = c.ink, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
                 Icon(
                     if (c.isDark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
                     "Theme", tint = c.ink,
-                    modifier = Modifier.size(24.dp).clickable { onToggleTheme() },
+                    modifier = Modifier.size(40.dp).clip(CircleShape)
+                        .clickable { onToggleTheme() }.padding(8.dp),
                 )
             }
             Spacer(Modifier.height(10.dp))
@@ -524,6 +535,8 @@ fun ProfileScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(
                             Modifier.weight(1f).height(48.dp)
+                                .alpha(if (!resending &&
+                                    onResendVerification != null) 1f else 0.45f)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(c.accent)
                                 .clickable(enabled = !resending &&
@@ -553,6 +566,7 @@ fun ProfileScreen(
                         }
                         Box(
                             Modifier.weight(1f).height(48.dp)
+                                .alpha(if (onVerifyEmail != null) 1f else 0.45f)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(c.surface)
                                 .border(1.dp, c.border,
@@ -591,6 +605,8 @@ fun ProfileScreen(
                         showGuestSwitch = true
                     }
                 } else {
+                    MenuRow(Icons.Filled.History, "Download history",
+                        "$savedCount videos & audio tracks") { onHistory() }
                     MenuRow(Icons.Filled.Storage, "On-device storage",
                         "$savedCount files · " +
                             (if (storageBytes > 0) formatBytes(storageBytes)
@@ -897,8 +913,8 @@ fun SettingsScreen(
                 CycleRow("Default audio format", "Used for audio-only extraction", audio) {
                     formatPicker = "audio"
                 }
-                CycleRow("Download folder", "On-device save path",
-                    "/Downloads/Linkora") { showFolderPath = true }
+                CycleRow("Download folder", downloadFolderPath(context),
+                    "View") { showFolderPath = true }
                 MenuRow(Icons.Filled.Storage, "Storage & cache",
                     "Downloads size, clear cache or history") { onOpenStorage() }
                 MenuRow(
@@ -1012,6 +1028,26 @@ fun SettingsScreen(
                 onValueChange = { server = it; prefs.serverUrl = it },
                 singleLine = true,
                 placeholder = { Text("https://api.linkora.example (empty = on-device mode)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                isError = server.isNotBlank() &&
+                    !server.trim().startsWith("https://"),
+                supportingText = {
+                    Text(
+                        when {
+                            server.isBlank() ->
+                                "On-device mode: downloads run on this phone."
+                            server.trim().startsWith("https://") ->
+                                "Server mode: this server will handle downloads " +
+                                    "and accounts."
+                            else ->
+                                "Ignored: only an https:// server is used. " +
+                                    "Until then Linkora stays in on-device mode."
+                        },
+                        color = if (server.isNotBlank() &&
+                            !server.trim().startsWith("https://")
+                        ) c.accent else c.secondaryInk,
+                    )
+                },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
             )
@@ -1053,6 +1089,14 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = { showFolderPath = false }) { Text("Done") }
             },
+            dismissButton = {
+                TextButton(onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE)
+                        as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText(
+                        "Linkora download folder", downloadFolderPath(context)))
+                }) { Text("Copy path") }
+            },
         )
     }
 }
@@ -1062,7 +1106,8 @@ private fun SwitchRow(title: String, subtitle: String, checked: Boolean,
                       onChange: (Boolean) -> Unit) {
     val c = LocalLinkoraColors.current
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 13.dp),
+        Modifier.fillMaxWidth().clickable { onChange(!checked) }
+            .padding(horizontal = 18.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -1176,6 +1221,7 @@ private fun DevicesAndActivity(
     var loaded by remember { mutableStateOf(false) }
     var refreshKey by remember { mutableStateOf(0) }
     var revoking by remember { mutableStateOf<String?>(null) }
+    var revokeError by remember { mutableStateOf<String?>(null) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     LaunchedEffect(refreshKey) {
@@ -1192,6 +1238,11 @@ private fun DevicesAndActivity(
         Spacer(Modifier.height(4.dp))
         Text("You stay signed in on this phone until you log out.",
             color = c.secondaryInk, fontSize = 12.5.sp)
+        if (revokeError != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(revokeError!!, color = c.accent, fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold)
+        }
         Spacer(Modifier.height(12.dp))
         when {
             !loaded -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1201,12 +1252,21 @@ private fun DevicesAndActivity(
                 Text("Loading devices…", color = c.secondaryInk, fontSize = 13.5.sp)
             }
             activity == null || (activity!!.sessions.isEmpty() &&
-                activity!!.events.isEmpty()) ->
+                activity!!.events.isEmpty()) -> Column {
                 Text(
                     "Device activity will appear here once the Linkora " +
                         "server is connected.",
                     color = c.mutedInk, fontSize = 13.5.sp,
                 )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Try again", color = c.accent,
+                    fontWeight = FontWeight.Bold, fontSize = 13.5.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(10.dp))
+                        .clickable { loaded = false; refreshKey++ }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+            }
             else -> {
                 val data = activity!!
                 if (data.sessions.isNotEmpty()) {
@@ -1251,10 +1311,14 @@ private fun DevicesAndActivity(
                                         enabled = revoking == null,
                                     ) {
                                         revoking = session.sessionId
+                                        revokeError = null
                                         scope.launch {
-                                            runCatching {
+                                            val ok = runCatching {
                                                 onRevokeSession(session.sessionId)
-                                            }
+                                            }.getOrDefault(false)
+                                            if (!ok) revokeError =
+                                                "Could not log out that device. " +
+                                                    "Check your connection and try again."
                                             revoking = null
                                             refreshKey++
                                         }
