@@ -393,6 +393,8 @@ object OnDevice {
             "not a bot", "confirm you", "po token", "potoken", "po-token",
             "sign in to confirm", "unable to extract", "player response",
             "requested format is not available", "no video formats",
+            "format is not available", "no formats found",
+            "no downloadable format", "requested format not available",
             "missing a url", "sabr", "video unavailable",
             // SABR / PO-token enforcement on the default client surfaces
             // as this exact yt-dlp error (seen on Kaiser's phone,
@@ -938,18 +940,17 @@ object OnDevice {
                     val selector = when {
                         formatId.isEmpty() || formatId == "best" ->
                             "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
-                        !fallback ->
-                            // No /best fallback on the fast path: silently
-                            // downloading a different format than the user
-                            // picked is worse than a clear error. The
-                            // equivalent-height fallback below only runs
-                            // after the exact format already 403'd.
-                            "$formatId+bestaudio[ext=m4a]/$formatId+bestaudio/$formatId"
                         wantedHeight > 0 ->
+                            // Exact format first; if this extraction no
+                            // longer lists it ("Requested format is not
+                            // available" - client format lists differ),
+                            // fall back to best at/below chosen height,
+                            // then best overall, instead of failing.
                             "$formatId+bestaudio[ext=m4a]/$formatId+bestaudio/$formatId/" +
                                 "bestvideo[height<=$wantedHeight][ext=mp4]+bestaudio[ext=m4a]/" +
                                 "bestvideo[height<=$wantedHeight]+bestaudio/" +
-                                "best[height<=$wantedHeight]"
+                                "best[height<=$wantedHeight]/" +
+                                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
                         else ->
                             "$formatId+bestaudio[ext=m4a]/$formatId+bestaudio/$formatId/" +
                                 "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
