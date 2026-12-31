@@ -37,3 +37,14 @@
 -dontwarn java.beans.**
 -dontwarn javax.xml.**
 -dontwarn org.w3c.dom.**
+
+# NewPipeExtractor + Rhino JS engine (YouTube signature / n-param deciphering)
+-keep class org.schabi.newpipe.** { *; }
+-keep class com.grack.nanojson.** { *; }
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.mozilla.classfile.** { *; }
+-dontwarn org.schabi.newpipe.**
+-dontwarn com.grack.nanojson.**
+-dontwarn org.mozilla.javascript.**
+-dontwarn org.mozilla.classfile.**
+-dontwarn java.awt.**

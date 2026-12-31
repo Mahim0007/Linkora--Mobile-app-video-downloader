@@ -15,6 +15,10 @@ import app.linkora.net.SearchItem
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -42,6 +46,12 @@ object OnDevice {
     @Volatile private var ffmpegReady = false
     @Volatile private var initError: String? = null
     private val lock = Any()
+    private val ffmpegLock = Any()
+    private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val ffmpegProcesses = ConcurrentHashMap<Long, Process>()
+
+    private fun ytdlpCacheDir(context: Context): String =
+        File(context.cacheDir, "yt-dlp").apply { mkdirs() }.absolutePath
 
     // Resolve cache: repeat paste of the same link is instant.
     // 30 min TTL; download reuses the raw info JSON below.
@@ -69,14 +79,9 @@ object OnDevice {
      *    links, redd.it/<id>, v.redd.it/<id> (DASH video+audio)
      */
     fun normalizeUrl(raw: String): String {
+        YouTubeFastExtractor.cleanSingleVideoUrl(raw)?.let { return it }
         var url = Regex("""https?://\S+""").find(raw.trim())?.value ?: raw.trim()
         url = url.trimEnd('.', ',', ')', ']', '"', '\'')
-        val ytId = Regex(
-            """(?i)(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/|v/))([A-Za-z0-9_-]{6,20})"""
-        ).find(url)?.groupValues?.getOrNull(1)
-        if (ytId != null && "list=" !in url) {
-            return "https://www.youtube.com/watch?v=$ytId"
-        }
         val lower = url.lowercase()
         // Params that carry the video identity and must survive.
         val keepParams = when {
@@ -297,21 +302,97 @@ object OnDevice {
         }
     }
 
-    /** FFmpeg init, deferred until a download actually needs to
-     *  merge/convert. Safe to call repeatedly. */
+    /**
+     * FFmpeg init, independent of Python/yt-dlp init so NewPipe YouTube
+     * muxing and MP3/M4A conversion never wait on Python unpacking.
+     */
     fun ensureFfmpegInit(context: Context): Boolean {
         if (ffmpegReady) return true
-        if (!ensureInit(context)) return false
-        synchronized(lock) {
+        synchronized(ffmpegLock) {
             if (ffmpegReady) return true
+            val appCtx = context.applicationContext
+            runCatching {
+                val ffmpegDir = File(appCtx.noBackupFilesDir, "youtubedl-android/packages/ffmpeg")
+                val ffmpegEmpty = ffmpegDir.exists() &&
+                    ffmpegDir.listFiles().orEmpty().none { entry ->
+                        (entry.isFile && entry.length() > 0L) ||
+                            entry.listFiles().orEmpty()
+                                .any { it.isFile && it.length() > 0L }
+                    }
+                if (!ffmpegDir.exists() || ffmpegEmpty) {
+                    ffmpegDir.deleteRecursively()
+                    appCtx.getSharedPreferences("youtubedl-android", Context.MODE_PRIVATE)
+                        .edit().remove("ffmpegLibVersion").apply()
+                }
+            }
             return try {
-                FFmpeg.getInstance().init(context.applicationContext)
+                FFmpeg.getInstance().init(appCtx)
                 ffmpegReady = true
                 true
             } catch (e: Throwable) {
                 initError = e.message ?: "ffmpeg init failed"
                 false
             }
+        }
+    }
+
+    /** Executes bundled native `libffmpeg.so` directly (zero Python overhead) with cancellation support. */
+    private fun execFfmpeg(context: Context, itemId: Long, args: List<String>) {
+        if (!ensureFfmpegInit(context) && !ensureInit(context)) {
+            throw IOException("FFmpeg could not initialize on this device. ${initError ?: ""}")
+        }
+        val appCtx = context.applicationContext
+
+        fun runOnce(): Pair<Int, String> {
+            val binDir = File(appCtx.applicationInfo.nativeLibraryDir)
+            val ffmpegBin = File(binDir, "libffmpeg.so")
+            val packagesDir = File(appCtx.noBackupFilesDir, "youtubedl-android/packages")
+            val ldPath = listOf(
+                File(packagesDir, "ffmpeg/usr/lib").absolutePath,
+                File(packagesDir, "python/usr/lib").absolutePath,
+                binDir.absolutePath,
+            ).joinToString(":")
+            val cmd = ArrayList<String>(args.size + 1).apply {
+                add(ffmpegBin.absolutePath)
+                addAll(args)
+            }
+            val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+            pb.environment()["LD_LIBRARY_PATH"] = ldPath
+            pb.environment()["TMPDIR"] = appCtx.cacheDir.absolutePath
+            val proc = pb.start()
+            ffmpegProcesses[itemId] = proc
+            return try {
+                val out = proc.inputStream.bufferedReader().use { it.readText() }
+                val code = proc.waitFor()
+                code to out
+            } catch (e: InterruptedException) {
+                proc.destroy()
+                Thread.currentThread().interrupt()
+                throw IOException("Download cancelled.", e)
+            } finally {
+                ffmpegProcesses.remove(itemId, proc)
+            }
+        }
+
+        var (code, out) = runOnce()
+        if (code != 0 && isLinkError(out) && !ready) {
+            ensureInit(appCtx)
+            val retry = runOnce()
+            code = retry.first
+            out = retry.second
+        }
+        if (code != 0) {
+            if (downloadGen[itemId] == null) {
+                throw IOException("Download cancelled.")
+            }
+            if (isLinkError(out)) {
+                resetEngineForNextLaunch(appCtx)
+                throw IOException(
+                    "Merging video and audio failed; the engine has been reset. " +
+                        "Close Linkora completely, reopen it, and retry."
+                )
+            }
+            throw IOException("FFmpeg failed ($code): ${out.takeLast(240)}")
         }
     }
 
@@ -344,6 +425,8 @@ object OnDevice {
 
     fun cancel(itemId: Long) {
         downloadGen.remove(itemId)
+        YouTubeFastExtractor.cancel(itemId)
+        ffmpegProcesses.remove(itemId)?.let { runCatching { it.destroy() } }
         runCatching { YoutubeDL.getInstance().destroyProcessById(processId(itemId)) }
     }
 
@@ -512,44 +595,41 @@ object OnDevice {
      * latest-engine requirement is unchanged, it just no longer
      * sits on the critical path.
      */
-    fun ensureEngineFresh(context: Context) {
-        if (!ensureInit(context)) return
-        val prefs = context.getSharedPreferences("linkora_engine", Context.MODE_PRIVATE)
-        // No stored version = never updated = bundled pre-SABR
-        // engine. Do not pay a Python --version startup (~1-3 s
-        // on a low-end phone) just to confirm that.
-        val current = storedEngineVersion(context)
-        val tooOld = ytDlpTooOld(current)
+    /**
+     * Non-blocking background refresh check for yt-dlp.
+     * Never blocks link fetching or UI flows: both `YoutubeDL.init(...)` and
+     * any nightly zipapp update execute asynchronously on [Dispatchers.IO].
+     */
+    fun scheduleBackgroundUpdateIfNeeded(context: Context) {
+        val appContext = context.applicationContext
+        val prefs = appContext.getSharedPreferences("linkora_engine", Context.MODE_PRIVATE)
+        val stored = storedEngineVersion(appContext)
+        val tooOld = ytDlpTooOld(stored)
         val appUpdated =
             prefs.getInt("ytdlp_for_app_version", 0) != BuildConfig.VERSION_CODE
         val stale = System.currentTimeMillis() -
             prefs.getLong("ytdlp_updated_at", 0L) > 24L * 3600 * 1000
         if (!tooOld && !appUpdated && !stale) return
-        if (tooOld) {
-            val ok = updateYtDlp(context.applicationContext)
-            if (!ok) {
-                throw IOException(
-                    "Download engine is outdated (${current ?: "unknown"}) and " +
-                        "could not update: ${engineUpdateError ?: "network error"}. " +
-                        "Check your connection and try again."
-                )
-            }
-            return
-        }
-        // Background refresh, at most one at a time and not more
-        // than one attempt per 10 min if it keeps failing.
+
         val now = System.currentTimeMillis()
         if (now - lastBgUpdateAttemptAt < 10L * 60 * 1000) return
         if (!bgUpdateRunning.compareAndSet(false, true)) return
         lastBgUpdateAttemptAt = now
-        val appContext = context.applicationContext
-        Thread {
+        bgScope.launch {
             try {
-                updateYtDlp(appContext)
+                if (ensureInit(appContext)) {
+                    val current = storedEngineVersion(appContext)
+                        ?: ytDlpVersion(appContext).also { engineVersion = it }
+                    if (ytDlpTooOld(current) || appUpdated || stale) {
+                        updateYtDlp(appContext)
+                    }
+                }
+            } catch (e: Throwable) {
+                Log.w("LinkoraEngine", "background yt-dlp refresh failed", e)
             } finally {
                 bgUpdateRunning.set(false)
             }
-        }.start()
+        }
     }
 
     private fun forceUpdateYtDlp(context: Context) {
@@ -595,14 +675,11 @@ object OnDevice {
     }
 
     /**
-     * Daily in-app yt-dlp update so platform changes don't break
-     * downloads. YouTube SABR/PO-token enforcement changes faster
-     * than weekly; a stale extractor is a top cause of 403 /
-     * "page needs to be reloaded" failures.
+     * Silent background yt-dlp update triggered from [app.linkora.LinkoraApp]
+     * on `Dispatchers.IO`. Never blocks link fetching.
      */
     fun updateIfStale(context: Context) {
-        runCatching { ensureEngineFresh(context) }
-            .onFailure { Log.w("LinkoraEngine", "engine refresh", it) }
+        scheduleBackgroundUpdateIfNeeded(context)
     }
 
     /** Carries yt-dlp's raw stderr so retry logic can classify it. */
@@ -691,13 +768,33 @@ object OnDevice {
         onUsable: ((ResolveResult) -> Unit)? = null,
     ): ResolveResult {
         val startedAt = System.currentTimeMillis()
-        // Cache BEFORE the engine gate: a repeat paste must be
-        // instant even on the first fetch of the day.
+        val key = cacheKey(url)
+        // Cache BEFORE any extractor: a repeat paste is instant (0 ms).
         synchronized(cache) {
-            cache[cacheKey(url)]?.let {
+            cache[key]?.let {
                 if (System.currentTimeMillis() - it.at < 30 * 60 * 1000) return it.result
             }
         }
+
+        // Hybrid fast path: single YouTube videos resolve in ~1-3 s via
+        // NewPipeExtractor + OkHttp without booting embedded Python.
+        if (YouTubeFastExtractor.isSingleYouTubeVideo(url)) {
+            try {
+                val media = YouTubeFastExtractor.resolve(url)
+                val ok = ResolveResult.Ok(media)
+                synchronized(cache) {
+                    cache[key] = Cached(System.currentTimeMillis(), ok)
+                }
+                Log.i(
+                    "LinkoraEngine",
+                    "resolve fast-youtube took ${System.currentTimeMillis() - startedAt} ms"
+                )
+                return ok
+            } catch (e: Throwable) {
+                Log.w("LinkoraEngine", "NewPipe fast resolve failed; falling back to yt-dlp", e)
+            }
+        }
+
         // Disk info cache (survives app kill): single-media only,
         // playlists always re-resolve so entries stay current.
         diskInfo(context, url)?.let { info ->
@@ -709,22 +806,20 @@ object OnDevice {
             }.getOrNull()
             if (parsed != null) {
                 synchronized(cache) {
-                    cache[cacheKey(url)] = Cached(System.currentTimeMillis(), parsed)
+                    cache[key] = Cached(System.currentTimeMillis(), parsed)
                 }
                 Log.i("LinkoraEngine",
                     "resolve disk-cache hit in ${System.currentTimeMillis() - startedAt} ms")
                 return parsed
             }
         }
-        try {
-            ensureEngineFresh(context.applicationContext)
-        } catch (e: IOException) {
-            return ResolveResult.Error(
-                ResolveResult.Kind.UNKNOWN, e.message ?: "Engine update failed.")
-        }
+
+        // Non-blocking refresh check; never stalls the active fetch.
+        scheduleBackgroundUpdateIfNeeded(context.applicationContext)
+
         val result = resolveUncached(context, url, onUsable)
         if (result !is ResolveResult.Error) {
-            synchronized(cache) { cache[cacheKey(url)] = Cached(System.currentTimeMillis(), result) }
+            synchronized(cache) { cache[key] = Cached(System.currentTimeMillis(), result) }
         }
         Log.i("LinkoraEngine",
             "resolve took ${System.currentTimeMillis() - startedAt} ms")
@@ -745,15 +840,13 @@ object OnDevice {
             addOption("--dump-single-json")
             addOption("--no-warnings")
             addOption("--ignore-config")
+            addOption("--force-ipv4")
+            addOption("--cache-dir", ytdlpCacheDir(context))
             addOption("--no-check-formats")
             // Some fallback clients return formats yt-dlp's default
             // selector rejects; we only need the format list here.
             addOption("--ignore-no-formats-error")
-            // Resolve is latency-critical (target: options in
-            // 5 s). Internal retries repeat the whole extraction
-            // and multiply that; the client chain below is the
-            // retry, so each attempt stays lean and fails fast.
-            addOption("--socket-timeout", "5")
+            addOption("--socket-timeout", "10")
             addOption("--retries", "0")
             addOption("--extractor-retries", "0")
             addOption("--no-write-subs")
@@ -1175,14 +1268,16 @@ object OnDevice {
     }
 
     fun search(context: Context, query: String, limit: Int): List<SearchItem> {
-        ensureEngineFresh(context.applicationContext)
+        scheduleBackgroundUpdateIfNeeded(context.applicationContext)
         val request = YoutubeDLRequest("ytsearch${limit.coerceIn(1, 20)}:${query.trim()}").apply {
             addOption("--dump-single-json")
             addOption("--ignore-config")
+            addOption("--force-ipv4")
+            addOption("--cache-dir", ytdlpCacheDir(context))
             addOption("--flat-playlist")
             addOption("--no-warnings")
             addOption("--no-check-formats")
-            addOption("--socket-timeout", "5")
+            addOption("--socket-timeout", "10")
             addOption("--retries", "0")
             addOption("--extractor-retries", "0")
         }
@@ -1239,13 +1334,42 @@ object OnDevice {
         height: Int = 0,
         onProgress: (Float) -> Unit,
     ): File {
-        if (!ensureFfmpegInit(context)) {
-            throw IOException("Download engine could not start on this phone. ${initError ?: ""}")
-        }
         dir.mkdirs()
         val gen = genCounter.incrementAndGet()
         downloadGen[itemId] = gen
         fun stillCurrent() = downloadGen[itemId] == gen
+
+        // Hybrid fast path for YouTube: chunked HTTP Range requests (3 MB chunks)
+        // via shared OkHttpClient + lossless FFmpeg muxing (-c copy) / audio extract.
+        // Falls back automatically to youtubedl-android if direct stream fails.
+        if (YouTubeFastExtractor.isSingleYouTubeVideo(url)) {
+            try {
+                val fastFile = YouTubeFastExtractor.download(
+                    itemId = itemId,
+                    rawUrl = url,
+                    kind = kind,
+                    formatId = formatId,
+                    dir = dir,
+                    baseName = baseName,
+                    wantedHeight = height,
+                    isCancelled = { !stillCurrent() },
+                    runFfmpeg = { args -> execFfmpeg(context, itemId, args) },
+                    onProgress = onProgress,
+                )
+                if (stillCurrent()) downloadGen.remove(itemId)
+                return fastFile
+            } catch (fastErr: Throwable) {
+                if (!stillCurrent()) {
+                    throw IOException("Download cancelled.")
+                }
+                Log.w("LinkoraEngine", "Fast YouTube download failed; falling back to yt-dlp", fastErr)
+            }
+        }
+
+        if (!ensureInit(context) || !ensureFfmpegInit(context)) {
+            if (stillCurrent()) downloadGen.remove(itemId)
+            throw IOException("Download engine could not start on this phone. ${initError ?: ""}")
+        }
 
         val infoJson = freshInfo(url) ?: diskInfo(context, url)
         val infoFile = infoJson?.let {
@@ -1257,12 +1381,7 @@ object OnDevice {
         val wantedHeight = if (height > 0) height else heightFromInfo(infoJson, formatId)
         val isYouTube = Platform.fromUrl(normalizeUrl(url)) == Platform.YOUTUBE
 
-        // Stale extractor vs fast-moving platform changes (YouTube
-        // SABR/PO-token, FB/IG/X/Reddit site changes) is a top
-        // failure cause: refresh yt-dlp before any download if it
-        // is over a day old. No-op when fresh, so the fast path
-        // stays fast.
-        ensureEngineFresh(context.applicationContext)
+        scheduleBackgroundUpdateIfNeeded(context.applicationContext)
 
         // (playerClient, useCachedInfoJson). First attempt is the fast
         // path; every retry re-extracts fresh - replaying the same
@@ -1312,7 +1431,9 @@ object OnDevice {
                     addOption("--extractor-args", "youtube:player_client=$client")
                 }
                 if (generic) addOption("--force-generic-extractor")
+                addOption("--force-ipv4")
                 addOption("--no-playlist")
+                addOption("--cache-dir", ytdlpCacheDir(context))
                 addOption("--no-warnings")
                 addOption("--ignore-config")
                 addOption("--newline")
@@ -1324,10 +1445,7 @@ object OnDevice {
                 // YouTube-only.
                 addOption("--concurrent-fragments", "4")
                 if (isYouTube) addOption("--http-chunk-size", "10485760")
-                // Never hang forever on a dead socket. Fallback attempts
-                // fail faster so a blocked client does not burn minutes
-                // of internal retries before the next client is tried.
-                addOption("--socket-timeout", "30")
+                addOption("--socket-timeout", "10")
                 addOption("--retries", if (fallback) "3" else "10")
                 addOption("--fragment-retries", if (fallback) "5" else "10")
                 addOption("--retry-sleep", "2")

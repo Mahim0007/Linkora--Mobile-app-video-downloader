@@ -6,12 +6,20 @@ import app.linkora.data.Backup
 import app.linkora.data.Db
 import app.linkora.data.Prefs
 import app.linkora.download.DownloadEngine
+import app.linkora.engine.NewPipeDownloader
+import app.linkora.engine.OnDevice
 import app.linkora.net.Api
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.memory.MemoryCache
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class LinkoraApp : Application(), ImageLoaderFactory {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     lateinit var prefs: Prefs
     lateinit var db: Db
     lateinit var api: Api
@@ -33,24 +41,21 @@ class LinkoraApp : Application(), ImageLoaderFactory {
         engine.restore()
         // Keep that backup current (settings changes included).
         Backup.startAutoBackup(this, prefs, db)
-        // On-device yt-dlp engine, off the main thread. Update
-        // and pre-warm run in PARALLEL: warming must not wait for
-        // a ~3 MB engine download, and the first paste must not
-        // wait for either. FFmpeg init is deferred a few seconds
-        // (resolve never needs it) so it cannot steal CPU/storage
-        // from the first fetch; it is ready long before a merge.
-        Thread {
+        // Non-blocking background engine startup on Dispatchers.IO:
+        // 1) NewPipeExtractor binds to the shared OkHttpClient immediately (~1 ms),
+        // 2) yt-dlp checks for stale updates + pre-warms Python silently in parallel
+        //    so neither YoutubeDL.init nor updateIfStale ever blocks link fetching.
+        appScope.launch {
+            runCatching { NewPipeDownloader.ensureInit(api.http) }
+            runCatching { OnDevice.updateIfStale(this@LinkoraApp) }
+        }
+        appScope.launch {
             runCatching {
-                app.linkora.engine.OnDevice.updateIfStale(this)
+                OnDevice.preWarm(this@LinkoraApp)
+                delay(4_000)
+                OnDevice.ensureFfmpegInit(this@LinkoraApp)
             }
-        }.start()
-        Thread {
-            runCatching {
-                app.linkora.engine.OnDevice.preWarm(this)
-                Thread.sleep(4_000)
-                app.linkora.engine.OnDevice.ensureFfmpegInit(this)
-            }
-        }.start()
+        }
         // Upload any crash reports from previous runs (no-op in demo mode).
         CrashReporter.uploadPending(this, api)
     }
