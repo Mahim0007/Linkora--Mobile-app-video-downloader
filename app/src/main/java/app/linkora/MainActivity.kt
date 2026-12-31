@@ -73,6 +73,7 @@ import app.linkora.theme.ThemeMode
 import app.linkora.ui.AnimatedDownloadBar
 import app.linkora.ui.AuthScreen
 import app.linkora.ui.BottomNav
+import app.linkora.ui.DownloadsScreen
 import app.linkora.ui.HomeScreen
 import app.linkora.ui.HomeState
 import app.linkora.ui.InfoPage
@@ -94,7 +95,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
-private enum class Screen { SPLASH, ONBOARDING, MAIN, AUTH, PROFILE, SETTINGS, INFO, STORAGE }
+private enum class Screen { SPLASH, ONBOARDING, MAIN, AUTH, PROFILE, SETTINGS, INFO, STORAGE, DOWNLOADS }
 
 class MainActivity : ComponentActivity() {
 
@@ -554,8 +555,26 @@ private fun LinkoraRoot(
                 onOpenStorage = {
                     storageReturn = Screen.SETTINGS; screen = Screen.STORAGE
                 },
+                onOpenDownloads = { screen = Screen.DOWNLOADS },
+                downloadsCount = doneItems.size,
+                downloadsBytes = doneItems.sumOf { it.totalBytes },
                 onOpenInfo = { page ->
                     infoPage = page; infoReturn = Screen.SETTINGS; screen = Screen.INFO
+                },
+            )
+            Screen.DOWNLOADS -> DownloadsScreen(
+                items = items,
+                onBack = { screen = Screen.SETTINGS },
+                onPlay = {
+                    playing = it; screen = Screen.MAIN; tab = Tab.PLAYER
+                },
+                onDelete = { item, deleteFile -> app.engine.delete(item, deleteFile) },
+                onOpenWith = { openWithItem(it) },
+                onRename = { id, name -> app.engine.rename(id, name) },
+                onShare = { shareItem(it) },
+                onToggleFavorite = { item ->
+                    app.db.setFavorite(item.id, !item.favorite)
+                    app.engine.refresh()
                 },
             )
             Screen.MAIN -> Scaffold(
