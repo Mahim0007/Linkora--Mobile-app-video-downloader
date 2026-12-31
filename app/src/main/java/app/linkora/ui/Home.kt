@@ -102,6 +102,7 @@ import app.linkora.data.Platform
 import app.linkora.data.ResolvedMedia
 import app.linkora.data.youtubeThumbnailUrl
 import app.linkora.data.formatDuration
+import app.linkora.data.pickPreferredFormat
 import app.linkora.net.PlaylistInfo
 import app.linkora.net.PlaylistItem
 import app.linkora.net.ResolveResult
@@ -866,51 +867,13 @@ private fun qualityChip(format: FormatOption): String {
 }
 
 
-/** Height in px from a Settings default ("2160p MP4"/"4K MP4"). */
-private fun defaultHeightOf(defaultQuality: String): Int = when {
-    defaultQuality.startsWith("4K") -> 2160
-    else -> defaultQuality.filter { it.isDigit() }.toIntOrNull() ?: 1080
-}
-
-private fun heightOf(format: FormatOption): Int =
-    resolutionOf(format)?.dropLast(1)?.toIntOrNull() ?: 0
-
-/**
- * The format quick save / the format sheet preselects: the user's
- * Settings default when the video offers it, otherwise the closest
- * quality at or below it (never a silent jump above, unless nothing
- * below exists), falling back to the engine's recommended format.
- */
+/** Delegates to the unit-tested pure logic in data/Models.kt. */
 private fun preferredFormat(
     formats: List<FormatOption>,
     kind: MediaKind,
     defaultQuality: String,
     defaultAudio: String,
-): FormatOption? {
-    val pool = formats.filter { it.kind == kind }
-    if (pool.isEmpty()) return null
-    if (kind == MediaKind.AUDIO) {
-        val wantedId = when {
-            defaultAudio.startsWith("M4A") -> "m4a"
-            else -> "mp3-" + defaultAudio.filter { it.isDigit() }
-        }
-        return pool.firstOrNull { it.formatId == wantedId }
-            ?: pool.firstOrNull { it.recommended } ?: pool.first()
-    }
-    val wanted = defaultHeightOf(defaultQuality)
-    val withHeight = pool.filter { heightOf(it) > 0 }
-    if (withHeight.isEmpty()) {
-        return pool.firstOrNull { it.recommended } ?: pool.first()
-    }
-    // Exact height first (60fps variant wins at that height), then
-    // the highest height at or below the default, then the lowest
-    // above it.
-    return withHeight.filter { heightOf(it) == wanted }
-        .maxByOrNull { fpsOf(it)?.filter { ch -> ch.isDigit() }?.toIntOrNull() ?: 0 }
-        ?: withHeight.filter { heightOf(it) < wanted }
-            .maxWithOrNull(compareBy({ heightOf(it) }, { it.sizeBytes }))
-        ?: withHeight.minByOrNull { heightOf(it) }
-}
+): FormatOption? = pickPreferredFormat(formats, kind, defaultQuality, defaultAudio)
 
 @Composable
 private fun MediaCard(
