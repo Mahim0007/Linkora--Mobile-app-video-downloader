@@ -82,6 +82,7 @@ import app.linkora.player.VideoPip
 import app.linkora.theme.LinkoraTheme
 import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.ThemeMode
+import app.linkora.ui.AmbientWaveBackground
 import app.linkora.ui.AnimatedDownloadBar
 import app.linkora.ui.AuthScreen
 import app.linkora.ui.BottomNav
@@ -571,7 +572,7 @@ private fun LinkoraRoot(
             ),
             contentAlignment = Alignment.TopCenter,
         ) {
-        app.linkora.ui.AmbientWaveBackground(
+        AmbientWaveBackground(
             enabled = ambientMotion && !playerFullscreen && !VideoPip.inPip,
             modifier = Modifier.fillMaxSize(),
         )
