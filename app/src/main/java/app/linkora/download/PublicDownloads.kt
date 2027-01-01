@@ -126,7 +126,8 @@ object PublicDownloads {
         return try {
             val out = resolver.openOutputStream(uri)
                 ?: throw IllegalStateException("No output stream for $uri")
-            out.use { o -> src.inputStream().use { it.copyTo(o) } }
+            // 1 MB buffer avoids ~90k 8 KB FUSE IPC syscalls on 700 MB+ files.
+            out.use { o -> src.inputStream().use { it.copyTo(o, bufferSize = 1024 * 1024) } }
             values.clear()
             values.put(MediaStore.MediaColumns.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
@@ -164,7 +165,7 @@ object PublicDownloads {
         }
         return runCatching {
             src.inputStream().use { input ->
-                FileOutputStream(dest).use { input.copyTo(it) }
+                FileOutputStream(dest).use { input.copyTo(it, bufferSize = 1024 * 1024) }
             }
             MediaScannerConnection.scanFile(
                 context, arrayOf(dest.absolutePath),

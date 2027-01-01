@@ -627,10 +627,45 @@ object YouTubeFastExtractor {
         val vWeight = if (audio != null) {
             val vLen = video.contentLength.coerceAtLeast(1L)
             val aLen = audio.contentLength.coerceAtLeast(1L)
-            (vLen.toFloat() / (vLen + aLen).toFloat() * 94f).coerceIn(65f, 88f)
+            (vLen.toFloat() / (vLen + aLen).toFloat() * 94f).coerceIn(70f, 92f)
         } else 94f
 
         try {
+            // Download audio concurrently while video downloads so large videos (e.g. 700 MB)
+            // never pause at ~90% waiting for the audio stream to start afterward.
+            val audioPctRef = AtomicLong(0L)
+            val videoPctRef = AtomicLong(0L)
+            fun emitCombinedProgress() {
+                val vp = java.lang.Double.longBitsToDouble(videoPctRef.get()).toFloat()
+                val ap = if (audio != null) java.lang.Double.longBitsToDouble(audioPctRef.get()).toFloat() else 100f
+                val span = 94f - vWeight
+                val combined = (vp / 100f * vWeight) + (ap / 100f * span)
+                onProgress(combined.coerceIn(0f, 94f))
+            }
+
+            val audioError = AtomicReference<Throwable?>(null)
+            val audioDone = if (audio != null && audioTmp != null) CountDownLatch(1) else null
+            val audioThread = if (audio != null && audioTmp != null && audioDone != null) {
+                Thread({
+                    try {
+                        downloadStreamChunked(
+                            itemId = itemId,
+                            streamUrl = audio.url,
+                            expectedBytes = audio.contentLength,
+                            destFile = audioTmp,
+                            isCancelled = isCancelled,
+                        ) { pct ->
+                            audioPctRef.set(java.lang.Double.doubleToRawLongBits(pct.toDouble()))
+                            emitCombinedProgress()
+                        }
+                    } catch (t: Throwable) {
+                        audioError.compareAndSet(null, t)
+                    } finally {
+                        audioDone.countDown()
+                    }
+                }, "linkora-audio-$itemId").apply { start() }
+            } else null
+
             downloadStreamChunked(
                 itemId = itemId,
                 streamUrl = video.url,
@@ -638,33 +673,29 @@ object YouTubeFastExtractor {
                 destFile = videoTmp,
                 isCancelled = isCancelled,
             ) { pct ->
-                onProgress((pct / 100f * vWeight).coerceIn(0f, vWeight))
+                videoPctRef.set(java.lang.Double.doubleToRawLongBits(pct.toDouble()))
+                emitCombinedProgress()
             }
 
-            if (audio != null && audioTmp != null) {
-                downloadStreamChunked(
-                    itemId = itemId,
-                    streamUrl = audio.url,
-                    expectedBytes = audio.contentLength,
-                    destFile = audioTmp,
-                    isCancelled = isCancelled,
-                ) { pct ->
-                    val span = 95f - vWeight
-                    onProgress((vWeight + pct / 100f * span).coerceIn(vWeight, 95f))
-                }
-            }
+            audioDone?.await()
+            audioThread?.join(500L)
+            audioError.get()?.let { throw it }
 
             if (isCancelled()) throw IOException("Download cancelled.")
-            onProgress(96f)
+            onProgress(95f)
 
             // Tip #3: try zero-subprocess Android MediaMuxer first (H.264/AAC MP4);
             // automatically fall back to bundled libffmpeg.so for VP9/AV1/Opus or quirks.
-            if (NativeMuxer.muxMp4(videoTmp, audioTmp, outFile, isCancelled)) {
+            if (NativeMuxer.muxMp4(videoTmp, audioTmp, outFile, isCancelled) { muxPct ->
+                    onProgress((95f + muxPct * 4f).coerceIn(95f, 99f))
+                }) {
                 onProgress(100f)
                 return outFile
             }
             runCatching { outFile.delete() }
 
+            // Local offline playback does not need `-movflags +faststart`, which rewrites
+            // the entire MP4 a second time (1.4 GB I/O on a 700 MB file -> ~20s stall at 96%).
             if (audioTmp != null && audio != null) {
                 val copyMuxArgs = listOf(
                     "-y", "-hide_banner", "-loglevel", "error",
@@ -672,14 +703,13 @@ object YouTubeFastExtractor {
                     "-i", audioTmp.absolutePath,
                     "-map", "0:v:0", "-map", "1:a:0",
                     "-c", "copy",
-                    "-movflags", "+faststart",
                     outFile.absolutePath,
                 )
                 try {
                     runFfmpeg(copyMuxArgs)
                 } catch (muxErr: Exception) {
                     if (isCancelled()) throw muxErr
-                    // Fallback when an non-M4A audio codec rejects lossless MP4 copy:
+                    // Fallback when a non-M4A audio codec rejects lossless MP4 copy:
                     // keep video stream lossless (-c:v copy) and transcode audio to AAC.
                     runCatching { outFile.delete() }
                     runFfmpeg(
@@ -689,7 +719,6 @@ object YouTubeFastExtractor {
                             "-i", audioTmp.absolutePath,
                             "-map", "0:v:0", "-map", "1:a:0",
                             "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                            "-movflags", "+faststart",
                             outFile.absolutePath,
                         )
                     )
@@ -700,7 +729,6 @@ object YouTubeFastExtractor {
                         "-y", "-hide_banner", "-loglevel", "error",
                         "-i", videoTmp.absolutePath,
                         "-c", "copy",
-                        "-movflags", "+faststart",
                         outFile.absolutePath,
                     )
                 )
@@ -712,6 +740,10 @@ object YouTubeFastExtractor {
             onProgress(100f)
             return outFile
         } finally {
+            if (audioThread != null && audioThread.isAlive) {
+                audioThread.interrupt()
+                runCatching { audioDone?.await(2L, java.util.concurrent.TimeUnit.SECONDS) }
+            }
             runCatching { videoTmp.delete() }
             runCatching { File(videoTmp.parentFile, videoTmp.name + ".part").delete() }
             if (audioTmp != null) {

@@ -47,6 +47,7 @@ object NativeMuxer {
         audioFile: File?,
         outputFile: File,
         isCancelled: () -> Boolean = { false },
+        onProgress: (Float) -> Unit = {},
     ): Boolean {
         if (!videoFile.isFile || videoFile.length() <= 0L) return false
         if (audioFile != null && (!audioFile.isFile || audioFile.length() <= 0L)) return false
@@ -84,14 +85,20 @@ object NativeMuxer {
             val buffer = ByteBuffer.allocateDirect(BUFFER_BYTES)
             val bufferInfo = MediaCodec.BufferInfo()
 
+            val vDurationUs = runCatching { vFormat.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(0L)
             videoExtractor.selectTrack(vTrackIndex)
-            if (!copyTrack(videoExtractor, muxer, outVideoTrack, buffer, bufferInfo, isCancelled)) {
+            if (!copyTrack(videoExtractor, muxer, outVideoTrack, buffer, bufferInfo, isCancelled, vDurationUs) { p ->
+                    onProgress((p * 0.85f).coerceIn(0f, 0.85f))
+                }) {
                 return false
             }
 
             if (audioExtractor != null && outAudioTrack >= 0) {
+                val aDurationUs = runCatching { aFormat?.getLong(MediaFormat.KEY_DURATION) ?: 0L }.getOrDefault(0L)
                 audioExtractor.selectTrack(aTrackIndex)
-                if (!copyTrack(audioExtractor, muxer, outAudioTrack, buffer, bufferInfo, isCancelled)) {
+                if (!copyTrack(audioExtractor, muxer, outAudioTrack, buffer, bufferInfo, isCancelled, aDurationUs) { p ->
+                        onProgress((0.85f + p * 0.15f).coerceIn(0.85f, 1f))
+                    }) {
                     return false
                 }
             }
@@ -141,8 +148,11 @@ object NativeMuxer {
         buffer: ByteBuffer,
         info: MediaCodec.BufferInfo,
         isCancelled: () -> Boolean,
+        durationUs: Long = 0L,
+        onProgress: (Float) -> Unit = {},
     ): Boolean {
         var lastPtsUs = -1L
+        var sampleCount = 0
         while (true) {
             if (isCancelled() || Thread.currentThread().isInterrupted) return false
             buffer.clear()
@@ -167,6 +177,10 @@ object NativeMuxer {
             }
             info.flags = codecFlags
             muxer.writeSampleData(outTrackIndex, buffer, info)
+            sampleCount++
+            if (durationUs > 0L && (sampleCount and 255) == 0) {
+                onProgress((pts.toFloat() / durationUs.toFloat()).coerceIn(0f, 1f))
+            }
             extractor.advance()
         }
         return true
