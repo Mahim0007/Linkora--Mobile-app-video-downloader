@@ -88,7 +88,30 @@
   // a rate-limited API never shows a stale hardcoded version.
   const RELEASE_CACHE_KEY = "linkora-latest-release";
 
-  function applyRelease(tag, sizeBytes, downloadUrl) {
+  // The version baked into the HTML is the floor: a cached or fetched
+  // value older than it must never downgrade what the visitor sees.
+  function versionParts(tag) {
+    const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(tag || "").trim());
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  }
+
+  function isNewerOrEqual(tag, floorTag) {
+    const a = versionParts(tag);
+    const b = versionParts(floorTag);
+    if (!a) return false;
+    if (!b) return true;
+    for (let i = 0; i < 3; i += 1) {
+      if (a[i] !== b[i]) return a[i] > b[i];
+    }
+    return true;
+  }
+
+  const staticVersionEl = document.querySelector("[data-release-version]");
+  let shownVersion = staticVersionEl ? staticVersionEl.textContent.trim() : "";
+
+  function applyRelease(tag, sizeBytes, downloadUrl, releaseUrl) {
+    if (!isNewerOrEqual(tag, shownVersion)) return false;
+    shownVersion = tag;
     if (tag) {
       document.querySelectorAll("[data-release-version]").forEach((el) => {
         el.textContent = tag;
@@ -107,11 +130,17 @@
     document.querySelectorAll("[data-apk-link]").forEach((link) => {
       link.setAttribute("href", url);
     });
+    if (releaseUrl) {
+      document.querySelectorAll("[data-release-notes-link]").forEach((link) => {
+        link.setAttribute("href", releaseUrl);
+      });
+    }
+    return true;
   }
 
   try {
     const cached = JSON.parse(localStorage.getItem(RELEASE_CACHE_KEY) || "null");
-    if (cached) applyRelease(cached.tag, cached.size, cached.url);
+    if (cached) applyRelease(cached.tag, cached.size, cached.url, cached.releaseUrl);
   } catch (_) {}
 
   async function loadLatestRelease() {
@@ -124,13 +153,22 @@
       const data = await res.json();
       const tag = typeof data.tag_name === "string" ? data.tag_name : "";
       const assets = Array.isArray(data.assets) ? data.assets : [];
-      const apk = assets.find((a) => typeof a.name === "string" && a.name.endsWith(".apk"));
+      const apk =
+        assets.find((a) => a.name === "app-release.apk") ||
+        assets.find((a) => typeof a.name === "string" && a.name.endsWith(".apk"));
       const size = apk && typeof apk.size === "number" ? apk.size : 0;
       const url = apk && apk.browser_download_url ? apk.browser_download_url : FALLBACK_APK;
-      applyRelease(tag, size, url);
-      try {
-        localStorage.setItem(RELEASE_CACHE_KEY, JSON.stringify({ tag, size, url }));
-      } catch (_) {}
+      const releaseUrl = typeof data.html_url === "string" ? data.html_url : "";
+      // Only cache a real, non-downgrading release, so a bad or
+      // rate-limited response can never erase the last known good one.
+      if (applyRelease(tag, size, url, releaseUrl)) {
+        try {
+          localStorage.setItem(
+            RELEASE_CACHE_KEY,
+            JSON.stringify({ tag, size, url, releaseUrl })
+          );
+        } catch (_) {}
+      }
     } catch (_) {
       // Cached / static fallback links remain fully functional.
     }
