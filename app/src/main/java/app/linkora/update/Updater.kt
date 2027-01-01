@@ -38,6 +38,13 @@ object Updater {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
+    internal fun apkAssetNameForAbis(supportedAbis: Array<String>): String =
+        if (supportedAbis.any { it.equals("arm64-v8a", ignoreCase = true) }) {
+            "app-release.apk"
+        } else {
+            "app-armeabi-v7a-release.apk"
+        }
+
     /**
      * Uses the releases/latest redirect instead of the GitHub API:
      * the unauthenticated API is rate-limited (60/hr per IP) and was
@@ -56,13 +63,14 @@ object Updater {
             ) {
                 return@withContext null
             }
+            val assetName = apkAssetNameForAbis(Build.SUPPORTED_ABIS)
             UpdateInfo(
                 versionName = tag,
                 notes = "Linkora $tag is ready. Update inside the app; " +
                     "your history and files stay.",
                 apkUrl = "https://github.com/Mahim0007/" +
                     "Linkora--Mobile-app-video-downloader/releases/download/" +
-                    "v$tag/app-release.apk",
+                    "v$tag/$assetName",
                 sizeBytes = 0,
             )
         }.getOrNull()

@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css?v=6">
+  <link rel="stylesheet" href="./styles.css?v=7">
 </head>
 <body>
   <canvas id="heroBgCanvas" class="page-bg-canvas" aria-hidden="true"></canvas>
@@ -93,11 +93,18 @@
           </div>
 
           <div class="release-meta" aria-live="polite">
-            <span class="live-version"><i class="live-dot" aria-hidden="true"></i><b data-release-version>v1.5.3</b></span>
+            <span class="live-version"><i class="live-dot" aria-hidden="true"></i><b data-release-version>v1.5.5</b></span>
             <span data-release-size>55.8 MB installer</span>
-            <span>Android 7.0+ (arm64-v8a)</span>
+            <span data-abi-badge>64-bit (arm64-v8a)</span>
             <span>No ads or login</span>
           </div>
+
+          <p class="alt-abi-note">
+            <span data-alt-abi-prompt>Older 32-bit phone (e.g. Samsung F13)?</span>
+            <a class="alt-abi-link" data-alt-apk-link href="https://github.com/Mahim0007/Linkora--Mobile-app-video-downloader/releases/latest/download/app-armeabi-v7a-release.apk">
+              <span data-alt-abi-cta>Download 32-bit APK</span> <span data-alt-release-size>(~50 MB)</span>
+            </a>
+          </p>
 
           <div class="platform-row" aria-label="Supported platforms">
             <span class="platform-chip chip-yt">
@@ -291,11 +298,17 @@
               <span>Download Linkora APK</span>
             </a>
             <div class="download-specs">
-              <span data-release-version>v1.5.3</span>
+              <span data-release-version>v1.5.5</span>
               <span data-release-size-plain>55.8 MB</span>
-              <span>arm64-v8a</span>
+              <span data-abi-badge>64-bit (arm64-v8a)</span>
               <span>Signed release</span>
             </div>
+            <p class="alt-abi-note">
+              <span data-alt-abi-prompt>Older 32-bit phone?</span>
+              <a class="alt-abi-link" data-alt-apk-link href="https://github.com/Mahim0007/Linkora--Mobile-app-video-downloader/releases/latest/download/app-armeabi-v7a-release.apk">
+                <span data-alt-abi-cta>Download 32-bit APK</span> <span data-alt-release-size>(~50 MB)</span>
+              </a>
+            </p>
           </div>
 
           <ol class="install-steps">
@@ -353,6 +366,6 @@
     </div>
   </footer>
 
-  <script src="./app.js?v=6" defer></script>
+  <script src="./app.js?v=7" defer></script>
 </body>
 </html>

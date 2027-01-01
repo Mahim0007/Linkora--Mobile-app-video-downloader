@@ -2,7 +2,8 @@
   "use strict";
 
   const REPO = "Mahim0007/Linkora--Mobile-app-video-downloader";
-  const FALLBACK_APK = `https://github.com/${REPO}/releases/latest/download/app-release.apk`;
+  const FALLBACK_APK_64 = `https://github.com/${REPO}/releases/latest/download/app-release.apk`;
+  const FALLBACK_APK_32 = `https://github.com/${REPO}/releases/latest/download/app-armeabi-v7a-release.apk`;
   const RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
 
   const root = document.documentElement;
@@ -488,16 +489,51 @@
     el.classList.add("text-swap");
   }
 
-  function applyRelease(tag, sizeBytes, downloadUrl, releaseUrl) {
-    if (!isNewerOrEqual(tag, shownVersion)) return false;
-    shownVersion = tag;
-    if (tag) {
-      document.querySelectorAll("[data-release-version]").forEach((el) => {
-        swapText(el, tag);
+  let prefer32Bit = false;
+  let lastRelease = null;
+
+  async function detectDeviceAbi() {
+    let detected32 = false;
+    try {
+      const ua = navigator.userAgent || "";
+      if (/Android/i.test(ua)) {
+        if (navigator.userAgentData && typeof navigator.userAgentData.getHighEntropyValues === "function") {
+          const high = await navigator.userAgentData.getHighEntropyValues(["bitness", "architecture"]);
+          if (String(high.bitness) === "32") detected32 = true;
+        } else if (/(armv7|armeabi|arm;)/i.test(ua) && !/(arm64|aarch64)/i.test(ua)) {
+          detected32 = true;
+        }
+      }
+    } catch (_) {}
+    prefer32Bit = detected32;
+    if (lastRelease) {
+      renderRelease(lastRelease);
+    } else {
+      renderRelease({
+        tag: shownVersion,
+        size64: 0,
+        url64: FALLBACK_APK_64,
+        size32: 0,
+        url32: FALLBACK_APK_32,
+        releaseUrl: "",
       });
     }
-    if (sizeBytes > 0) {
-      const mb = (sizeBytes / (1024 * 1024)).toFixed(1);
+  }
+
+  function renderRelease(rel) {
+    lastRelease = rel;
+    const primaryUrl = prefer32Bit ? (rel.url32 || FALLBACK_APK_32) : (rel.url64 || FALLBACK_APK_64);
+    const primarySize = prefer32Bit ? (rel.size32 || 0) : (rel.size64 || 0);
+    const altUrl = prefer32Bit ? (rel.url64 || FALLBACK_APK_64) : (rel.url32 || FALLBACK_APK_32);
+    const altSize = prefer32Bit ? (rel.size64 || 0) : (rel.size32 || 0);
+
+    if (rel.tag) {
+      document.querySelectorAll("[data-release-version]").forEach((el) => {
+        swapText(el, rel.tag);
+      });
+    }
+    if (primarySize > 0) {
+      const mb = (primarySize / (1024 * 1024)).toFixed(1);
       document.querySelectorAll("[data-release-size]").forEach((el) => {
         swapText(el, `${mb} MB installer`);
       });
@@ -505,21 +541,53 @@
         swapText(el, `${mb} MB`);
       });
     }
-    const url = downloadUrl || FALLBACK_APK;
-    document.querySelectorAll("[data-apk-link]").forEach((link) => {
-      link.setAttribute("href", url);
+    document.querySelectorAll("[data-abi-badge]").forEach((el) => {
+      swapText(el, prefer32Bit ? "32-bit (armeabi-v7a · Detected)" : "64-bit (arm64-v8a)");
     });
-    if (releaseUrl) {
-      document.querySelectorAll("[data-release-notes-link]").forEach((link) => {
-        link.setAttribute("href", releaseUrl);
+    document.querySelectorAll("[data-alt-abi-prompt]").forEach((el) => {
+      el.textContent = prefer32Bit ? "Have a newer 64-bit phone?" : "Older 32-bit phone (e.g. Samsung F13)?";
+    });
+    document.querySelectorAll("[data-alt-abi-cta]").forEach((el) => {
+      el.textContent = prefer32Bit ? "Download 64-bit APK" : "Download 32-bit APK";
+    });
+    if (altSize > 0) {
+      const altMb = (altSize / (1024 * 1024)).toFixed(1);
+      document.querySelectorAll("[data-alt-release-size]").forEach((el) => {
+        swapText(el, `(${altMb} MB)`);
       });
     }
+    document.querySelectorAll("[data-apk-link]").forEach((link) => {
+      link.setAttribute("href", primaryUrl);
+    });
+    document.querySelectorAll("[data-alt-apk-link]").forEach((link) => {
+      link.setAttribute("href", altUrl);
+    });
+    if (rel.releaseUrl) {
+      document.querySelectorAll("[data-release-notes-link]").forEach((link) => {
+        link.setAttribute("href", rel.releaseUrl);
+      });
+    }
+  }
+
+  function applyRelease(tag, size64, url64, size32, url32, releaseUrl) {
+    if (!isNewerOrEqual(tag, shownVersion)) return false;
+    shownVersion = tag;
+    renderRelease({ tag, size64, url64, size32, url32, releaseUrl });
     return true;
   }
 
   try {
     const cached = JSON.parse(localStorage.getItem(RELEASE_CACHE_KEY) || "null");
-    if (cached) applyRelease(cached.tag, cached.size, cached.url, cached.releaseUrl);
+    if (cached) {
+      applyRelease(
+        cached.tag,
+        cached.size64 ?? cached.size ?? 0,
+        cached.url64 ?? cached.url ?? FALLBACK_APK_64,
+        cached.size32 ?? 0,
+        cached.url32 ?? FALLBACK_APK_32,
+        cached.releaseUrl || ""
+      );
+    }
   } catch (_) {}
 
   async function loadLatestRelease() {
@@ -532,19 +600,22 @@
       const data = await res.json();
       const tag = typeof data.tag_name === "string" ? data.tag_name : "";
       const assets = Array.isArray(data.assets) ? data.assets : [];
-      const apk =
+      const apk64 =
         assets.find((a) => a.name === "app-release.apk") ||
-        assets.find((a) => typeof a.name === "string" && a.name.endsWith(".apk"));
-      const size = apk && typeof apk.size === "number" ? apk.size : 0;
-      const url = apk && apk.browser_download_url ? apk.browser_download_url : FALLBACK_APK;
+        assets.find((a) => typeof a.name === "string" && a.name.endsWith(".apk") && !a.name.includes("armeabi-v7a"));
+      const apk32 = assets.find((a) => a.name === "app-armeabi-v7a-release.apk");
+      const size64 = apk64 && typeof apk64.size === "number" ? apk64.size : 0;
+      const url64 = apk64 && apk64.browser_download_url ? apk64.browser_download_url : FALLBACK_APK_64;
+      const size32 = apk32 && typeof apk32.size === "number" ? apk32.size : 0;
+      const url32 = apk32 && apk32.browser_download_url ? apk32.browser_download_url : FALLBACK_APK_32;
       const releaseUrl = typeof data.html_url === "string" ? data.html_url : "";
       // Only cache a real, non-downgrading release, so a bad or
       // rate-limited response can never erase the last known good one.
-      if (applyRelease(tag, size, url, releaseUrl)) {
+      if (applyRelease(tag, size64, url64, size32, url32, releaseUrl)) {
         try {
           localStorage.setItem(
             RELEASE_CACHE_KEY,
-            JSON.stringify({ tag, size, url, releaseUrl })
+            JSON.stringify({ tag, size64, url64, size32, url32, releaseUrl })
           );
         } catch (_) {}
       }
@@ -553,6 +624,7 @@
     }
   }
 
+  detectDeviceAbi();
   loadLatestRelease();
   setInterval(loadLatestRelease, 5 * 60 * 1000);
   document.addEventListener("visibilitychange", () => {

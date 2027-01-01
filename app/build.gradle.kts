@@ -14,12 +14,11 @@ android {
         applicationId = "app.linkora"
         minSdk = 24
         targetSdk = 35
-        versionCode = 35
-        versionName = "1.5.4"
-        // Only ship the ABIs real phones use -> smaller APK
+        versionCode = 36
+        versionName = "1.5.5"
+        // Build one ABI per APK to keep downloads small:
+        // default = arm64-v8a (64-bit), -PtestAbi=armeabi-v7a (32-bit), -PtestAbi=x86_64 (emulator CI).
         ndk {
-            // Emulator CI passes -PtestAbi=x86_64 so the release APK can
-            // be launch-tested; real releases stay arm64-v8a only.
             abiFilters += listOf((findProperty("testAbi") as String?) ?: "arm64-v8a")
         }
     }

@@ -412,6 +412,28 @@ main,
   gap: 8px;
 }
 
+.alt-abi-note {
+  margin: 12px 0 0;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.alt-abi-link {
+  color: var(--accent);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  transition: opacity 150ms ease;
+}
+
+.alt-abi-link:hover {
+  opacity: 0.82;
+}
+
 .live-version b {
   font-weight: 700;
   color: var(--ink-primary);
