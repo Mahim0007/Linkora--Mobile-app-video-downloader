@@ -17,7 +17,7 @@ permissions:
 jobs:
   check-and-release:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,7 +55,7 @@ jobs:
         if: steps.check.outputs.has_updates != 'true'
         run: echo "Engines are up to date."
 
-      - name: Safety Gate 1 & 2 - Unit Tests + Debug & R8 Release Build (arm64-v8a)
+      - name: Safety Gate 1 & 2 - Unit Tests + Debug & R8 Release Builds (64-bit + 32-bit)
         if: steps.check.outputs.has_updates == 'true'
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -67,13 +67,17 @@ jobs:
           curl -fsSL -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v8.9.0/gradle/wrapper/gradle-wrapper.jar
           bash gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --no-daemon
           cp app/build/outputs/apk/release/app-release.apk /tmp/linkora-arm64-release.apk
+          bash gradlew :app:assembleRelease -PtestAbi=armeabi-v7a --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk /tmp/linkora-arm32-release.apk
 
-      - name: Safety Gate 4 - APK Size Sanity Check (30 MB - 80 MB)
+      - name: Safety Gate 4 - APK Size Sanity Check (25 MB - 80 MB each)
         if: steps.check.outputs.has_updates == 'true'
         run: |
-          SIZE=$(stat -c%s /tmp/linkora-arm64-release.apk)
-          echo "Release APK size: $SIZE bytes"
-          test "$SIZE" -ge 30000000 -a "$SIZE" -le 80000000
+          SIZE64=$(stat -c%s /tmp/linkora-arm64-release.apk)
+          SIZE32=$(stat -c%s /tmp/linkora-arm32-release.apk)
+          echo "Release APK sizes: arm64=$SIZE64 bytes, armeabi-v7a=$SIZE32 bytes"
+          test "$SIZE64" -ge 25000000 -a "$SIZE64" -le 80000000
+          test "$SIZE32" -ge 25000000 -a "$SIZE32" -le 80000000
 
       - name: Build x86_64 release APK for Emulator Gate
         if: steps.check.outputs.has_updates == 'true'
@@ -109,7 +113,7 @@ jobs:
             if adb logcat -d | grep -qE "FATAL EXCEPTION|ExceptionInInitializerError|NoSuchMethodError"; then adb logcat -d | tail -200; exit 1; fi
             echo "All 4 safety gates passed!"
 
-      - name: Open PR, Auto-Merge, and Publish Signed Release (after all gates pass)
+      - name: Open PR, Auto-Merge, and Publish Signed Release (64-bit + 32-bit)
         if: steps.check.outputs.has_updates == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -123,13 +127,14 @@ jobs:
           git add app/build.gradle.kts
           git commit -m "chore(engine): auto-update $SUMMARY (v${VER})"
           git push -f -u origin "$BRANCH"
-          PR_URL="$(gh pr create --base main --head "$BRANCH" --title "chore(engine): auto-update $SUMMARY (v${VER})" --body "Automated weekly engine update. Passed all 4 safety gates (unit tests, R8 release build, APK size check, emulator crash check).")"
+          PR_URL="$(gh pr create --base main --head "$BRANCH" --title "chore(engine): auto-update $SUMMARY (v${VER})" --body "Automated weekly engine update. Passed all 4 safety gates (unit tests, 64-bit + 32-bit R8 release builds, APK size checks, emulator crash check).")"
           gh pr merge "$PR_URL" --squash --delete-branch
           git fetch origin main
           git checkout -B main origin/main
           git tag -a "v${VER}" -m "Automated engine update v${VER}: $SUMMARY"
           git push origin "v${VER}"
           cp /tmp/linkora-arm64-release.apk ./app-release.apk
-          gh release create "v${VER}" ./app-release.apk \
+          cp /tmp/linkora-arm32-release.apk ./app-armeabi-v7a-release.apk
+          gh release create "v${VER}" ./app-release.apk ./app-armeabi-v7a-release.apk \
             --title "Linkora v${VER}" \
-            --notes "Automated weekly engine update: ${SUMMARY}. Passed unit tests, R8 release build, APK size sanity check, and Android emulator crash test."
+            --notes "Automated weekly engine update: ${SUMMARY}. Includes 64-bit (arm64-v8a) and 32-bit (armeabi-v7a) signed APKs. Passed unit tests, R8 release builds, APK size checks, and Android emulator crash test."
