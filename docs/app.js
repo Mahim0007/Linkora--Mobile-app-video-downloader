@@ -130,14 +130,14 @@
     }, 110);
   }
 
-  // Full-bleed real-time 60fps hero canvas motion-video background.
-  // Renders flowing cinema light waves, floating media bokeh, and soft
-  // signal ribbons matched to Studio Graphite (dark) & Warm Paper (light).
+  // Full-page real-time 60fps canvas motion-video background.
+  // Renders across the entire viewport (position: fixed) so every section
+  // has live flowing cinema waves, light streaks, and bokeh matched to
+  // Studio Graphite (dark) & Warm Paper (light).
   const bgCanvas = document.getElementById("heroBgCanvas");
-  if (bgCanvas && !reducedMotion) {
+  if (bgCanvas) {
     const ctx = bgCanvas.getContext("2d");
-    const heroSection = bgCanvas.closest(".hero");
-    if (ctx && heroSection) {
+    if (ctx) {
       let w = 0;
       let h = 0;
       let dpr = 1;
@@ -146,40 +146,38 @@
       let pointerX = 0.5;
       let pointerY = 0.5;
 
-      const particles = Array.from({ length: 28 }, (_, i) => ({
+      const particles = Array.from({ length: 34 }, (_, i) => ({
         x: Math.random(),
         y: Math.random(),
-        r: 2 + Math.random() * 5.5,
-        vx: 0.00018 + Math.random() * 0.00038,
-        vy: -0.00012 - Math.random() * 0.00032,
-        phase: i * 0.9,
+        r: 2.5 + Math.random() * 6.5,
+        vx: 0.00025 + Math.random() * 0.00048,
+        vy: -0.00018 - Math.random() * 0.00042,
+        phase: i * 0.85,
         hue: i % 4,
       }));
 
-      const streaks = Array.from({ length: 8 }, (_, i) => ({
+      const streaks = Array.from({ length: 12 }, (_, i) => ({
         x: Math.random(),
-        y: 0.1 + (i / 8) * 0.8,
-        len: 90 + Math.random() * 140,
-        speed: 0.0006 + Math.random() * 0.0008,
-        alpha: 0.08 + Math.random() * 0.1,
+        y: 0.08 + (i / 12) * 0.84,
+        len: 120 + Math.random() * 190,
+        speed: 0.0009 + Math.random() * 0.0012,
+        alpha: 0.16 + Math.random() * 0.18,
         hue: i % 3,
       }));
 
       function resizeCanvas() {
-        const rect = heroSection.getBoundingClientRect();
         dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-        w = Math.max(1, rect.width);
-        h = Math.max(1, rect.height);
+        w = Math.max(1, window.innerWidth);
+        h = Math.max(1, window.innerHeight);
         bgCanvas.width = Math.round(w * dpr);
         bgCanvas.height = Math.round(h * dpr);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       }
 
       if (finePointer) {
-        heroSection.addEventListener("pointermove", (e) => {
-          const rect = heroSection.getBoundingClientRect();
-          pointerX = (e.clientX - rect.left) / Math.max(1, rect.width);
-          pointerY = (e.clientY - rect.top) / Math.max(1, rect.height);
+        window.addEventListener("pointermove", (e) => {
+          pointerX = e.clientX / Math.max(1, window.innerWidth);
+          pointerY = e.clientY / Math.max(1, window.innerHeight);
         }, { passive: true });
       }
 
@@ -187,28 +185,28 @@
         if (getTheme() === "light") {
           return {
             ribbons: [
-              "rgba(201, 36, 27, 0.14)",
-              "rgba(255, 45, 85, 0.11)",
-              "rgba(225, 48, 108, 0.09)",
-              "rgba(24, 119, 242, 0.07)",
+              "rgba(201, 36, 27, 0.24)",
+              "rgba(255, 45, 85, 0.18)",
+              "rgba(225, 48, 108, 0.15)",
+              "rgba(24, 119, 242, 0.12)",
             ],
             dots: ["#c9241b", "#ff2d55", "#e1306c", "#1877f2"],
-            waveStroke: "rgba(201, 36, 27, 0.13)",
-            dotAlpha: 0.24,
-            streakAlphaScale: 0.9,
+            waveStroke: "rgba(201, 36, 27, 0.26)",
+            dotAlpha: 0.36,
+            streakAlphaScale: 1.0,
           };
         }
         return {
           ribbons: [
-            "rgba(217, 45, 32, 0.24)",
-            "rgba(255, 45, 85, 0.18)",
-            "rgba(225, 48, 108, 0.14)",
-            "rgba(62, 207, 142, 0.10)",
+            "rgba(217, 45, 32, 0.34)",
+            "rgba(255, 45, 85, 0.26)",
+            "rgba(225, 48, 108, 0.20)",
+            "rgba(62, 207, 142, 0.14)",
           ],
           dots: ["#ff2d55", "#d92d20", "#e1306c", "#3ecf8e"],
-          waveStroke: "rgba(255, 45, 85, 0.2)",
-          dotAlpha: 0.34,
-          streakAlphaScale: 1.25,
+          waveStroke: "rgba(255, 45, 85, 0.30)",
+          dotAlpha: 0.48,
+          streakAlphaScale: 1.35,
         };
       }
 
@@ -221,7 +219,7 @@
             yBase +
             Math.sin(x * freq + phase) * amp +
             Math.cos(x * freq * 0.52 - phase * 0.7) * (amp * 0.48) +
-            (pointerY - 0.5) * 28;
+            (pointerY - 0.5) * 34;
           ctx.lineTo(x, y);
         }
         ctx.lineTo(w, h);
@@ -234,28 +232,28 @@
       }
 
       function drawFrame() {
-        t += 0.014;
+        t += 0.018;
         ctx.clearRect(0, 0, w, h);
         const pal = palette();
 
         // Flowing cinema wave ribbons
-        drawRibbon(h * 0.52, 42, 0.0032, t * 1.15, pal.ribbons[0], 260);
-        drawRibbon(h * 0.62, 34, 0.0041, -t * 0.9 + 1.4, pal.ribbons[1], 220);
-        drawRibbon(h * 0.72, 28, 0.0028, t * 0.72 + 2.8, pal.ribbons[2], 190);
-        drawRibbon(h * 0.80, 22, 0.0036, -t * 0.6 + 4.1, pal.ribbons[3], 150);
+        drawRibbon(h * 0.48, 52, 0.0032, t * 1.2, pal.ribbons[0], 310);
+        drawRibbon(h * 0.60, 42, 0.0041, -t * 0.95 + 1.4, pal.ribbons[1], 260);
+        drawRibbon(h * 0.72, 34, 0.0028, t * 0.78 + 2.8, pal.ribbons[2], 220);
+        drawRibbon(h * 0.82, 26, 0.0036, -t * 0.65 + 4.1, pal.ribbons[3], 180);
 
         // Soft animated horizontal frequency lines
         ctx.save();
-        ctx.lineWidth = 1.4;
+        ctx.lineWidth = 1.8;
         ctx.strokeStyle = pal.waveStroke;
         for (let row = 0; row < 2; row += 1) {
           ctx.beginPath();
-          const base = h * (0.42 + row * 0.24);
+          const base = h * (0.36 + row * 0.28);
           for (let x = 0; x <= w; x += 22) {
             const y =
               base +
-              Math.sin(x * 0.006 + t * (1.4 - row * 0.35) + row * 2) * (18 + row * 6) +
-              (pointerX - 0.5) * 14 * (row === 0 ? 1 : -1);
+              Math.sin(x * 0.006 + t * (1.45 - row * 0.35) + row * 2) * (22 + row * 8) +
+              (pointerX - 0.5) * 18 * (row === 0 ? 1 : -1);
             if (x === 0) ctx.moveTo(x, y);
             else ctx.lineTo(x, y);
           }
@@ -267,19 +265,19 @@
         ctx.save();
         streaks.forEach((s) => {
           s.x += s.speed;
-          if (s.x > 1.2) s.x = -0.2;
+          if (s.x > 1.22) s.x = -0.22;
           const sx = s.x * w;
-          const sy = s.y * h + Math.sin(t + s.y * 8) * 12;
-          const sg = ctx.createLinearGradient(sx, sy, sx + s.len, sy - 18);
+          const sy = s.y * h + Math.sin(t + s.y * 8) * 16;
+          const sg = ctx.createLinearGradient(sx, sy, sx + s.len, sy - 22);
           sg.addColorStop(0, "rgba(0,0,0,0)");
           sg.addColorStop(0.5, pal.dots[s.hue]);
           sg.addColorStop(1, "rgba(0,0,0,0)");
           ctx.globalAlpha = s.alpha * pal.streakAlphaScale;
           ctx.strokeStyle = sg;
-          ctx.lineWidth = 2;
+          ctx.lineWidth = 2.5;
           ctx.beginPath();
           ctx.moveTo(sx, sy);
-          ctx.lineTo(sx + s.len, sy - 18);
+          ctx.lineTo(sx + s.len, sy - 22);
           ctx.stroke();
         });
         ctx.restore();
@@ -294,9 +292,9 @@
             p.y = 1.05;
             p.x = Math.random();
           }
-          const px = p.x * w + (pointerX - 0.5) * p.r * 5;
-          const py = p.y * h + Math.sin(t * 1.4 + p.phase) * 8;
-          ctx.globalAlpha = pal.dotAlpha * (0.55 + 0.45 * Math.sin(t * 1.8 + p.phase));
+          const px = p.x * w + (pointerX - 0.5) * p.r * 6;
+          const py = p.y * h + Math.sin(t * 1.5 + p.phase) * 10;
+          ctx.globalAlpha = pal.dotAlpha * (0.55 + 0.45 * Math.sin(t * 2 + p.phase));
           ctx.fillStyle = pal.dots[p.hue];
           ctx.beginPath();
           ctx.arc(px, py, p.r, 0, Math.PI * 2);

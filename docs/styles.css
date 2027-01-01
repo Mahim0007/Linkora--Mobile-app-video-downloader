@@ -278,6 +278,22 @@ button:disabled,
 }
 
 /* Hero (trailing text reveal + ambient light) */
+.page-bg-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 0;
+  pointer-events: none;
+  display: block;
+}
+
+main,
+.site-footer {
+  position: relative;
+  z-index: 1;
+}
+
 .hero {
   position: relative;
   min-height: calc(100svh - 72px);
@@ -285,19 +301,6 @@ button:disabled,
   align-items: center;
   padding: 48px 0 64px;
   overflow: clip;
-}
-
-.hero-bg-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  z-index: 0;
-  pointer-events: none;
-  display: block;
-  opacity: 0.95;
-  -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 84%, transparent 100%);
-  mask-image: linear-gradient(180deg, #000 0%, #000 84%, transparent 100%);
 }
 
 .hero::before,
@@ -1168,31 +1171,8 @@ button:disabled,
     scroll-behavior: auto;
   }
 
-  .hero-bg-canvas {
-    display: none;
-  }
-
-  .hero::before,
-  .hero::after,
-  .hero-shot,
-  .btn-accent::after,
-  .orbit-ring,
-  .orbit-arc,
-  .orbit-node,
-  .hero-wave span,
-  .live-dot::after {
-    animation: none !important;
-  }
-
   .reveal-ready {
     opacity: 1 !important;
     transform: none !important;
-  }
-
-  *,
-  *::before,
-  *::after {
-    transition-duration: 0.01ms !important;
-    animation-duration: 0.01ms !important;
   }
 }
