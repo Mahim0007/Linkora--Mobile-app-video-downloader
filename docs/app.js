@@ -161,8 +161,9 @@
   }
   window.addEventListener("resize", () => refreshAllGlides(true), { passive: true });
 
-  // Header glass scroll state & progress hairline (GPU scaleX only).
+  // Header glass scroll state, progress hairline & subtle hero parallax.
   const siteHeader = document.querySelector(".site-header");
+  const heroStage = document.querySelector(".hero-stage");
   let scrollTicking = false;
   function updateScrollUi() {
     scrollTicking = false;
@@ -171,6 +172,10 @@
     if (siteHeader) {
       siteHeader.classList.toggle("is-scrolled", window.scrollY > 12);
       siteHeader.style.setProperty("--scroll-progress", ratio.toFixed(4));
+    }
+    if (heroStage && !reducedMotion) {
+      const py = Math.min(44, window.scrollY * 0.09);
+      heroStage.style.setProperty("--hero-parallax-y", `${(-py).toFixed(1)}px`);
     }
   }
   window.addEventListener("scroll", () => {
@@ -181,13 +186,35 @@
   }, { passive: true });
   updateScrollUi();
 
+  // Interactive 3D perspective tilt + specular glare on the hero phone.
+  const heroShot = document.querySelector(".hero-shot");
+  if (heroShot && finePointer && !reducedMotion) {
+    heroShot.addEventListener("pointermove", (e) => {
+      const rect = heroShot.getBoundingClientRect();
+      const px = (e.clientX - rect.left) / rect.width;
+      const py = (e.clientY - rect.top) / rect.height;
+      const rotY = ((px - 0.5) * 14).toFixed(2);
+      const rotX = ((0.5 - py) * 12).toFixed(2);
+      heroShot.style.setProperty("--tilt-x", `${rotX}deg`);
+      heroShot.style.setProperty("--tilt-y", `${rotY}deg`);
+      heroShot.style.setProperty("--glare-x", `${(px * 100).toFixed(1)}%`);
+      heroShot.style.setProperty("--glare-y", `${(py * 100).toFixed(1)}%`);
+      heroShot.style.setProperty("--glare-opacity", "1");
+    });
+    heroShot.addEventListener("pointerleave", () => {
+      heroShot.style.setProperty("--tilt-x", "0deg");
+      heroShot.style.setProperty("--tilt-y", "0deg");
+      heroShot.style.setProperty("--glare-opacity", "0");
+    });
+  }
+
   // Subtle magnetic pull on primary download CTAs (desktop pointer only, Rule 70).
   if (finePointer && !reducedMotion) {
     document.querySelectorAll(".btn-accent, .hero-actions .btn-primary").forEach((btn) => {
       btn.addEventListener("pointermove", (e) => {
         const rect = btn.getBoundingClientRect();
-        const x = Math.max(-5, Math.min(5, (e.clientX - rect.left - rect.width / 2) * 0.14));
-        const y = Math.max(-4, Math.min(4, (e.clientY - rect.top - rect.height / 2) * 0.14));
+        const x = Math.max(-8, Math.min(8, (e.clientX - rect.left - rect.width / 2) * 0.2));
+        const y = Math.max(-6, Math.min(6, (e.clientY - rect.top - rect.height / 2) * 0.2));
         btn.style.setProperty("--mag-x", `${x.toFixed(1)}px`);
         btn.style.setProperty("--mag-y", `${y.toFixed(1)}px`);
       });
@@ -221,7 +248,7 @@
     groups.forEach((nodeList) => {
       nodeList.forEach((el, idx) => {
         el.classList.add("reveal-ready");
-        el.style.setProperty("--reveal-delay", `${Math.min(idx, 5) * 50}ms`);
+        el.style.setProperty("--reveal-delay", `${Math.min(idx, 5) * 70}ms`);
         observer.observe(el);
       });
     });

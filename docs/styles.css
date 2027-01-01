@@ -87,8 +87,9 @@ button:disabled,
   left: 0;
   right: 0;
   bottom: -1px;
-  height: 2px;
-  background: linear-gradient(90deg, var(--accent), var(--logo-a));
+  height: 3px;
+  background: linear-gradient(90deg, var(--accent), var(--logo-a), var(--brand-ig));
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 55%, transparent);
   transform-origin: left center;
   transform: scaleX(var(--scroll-progress, 0));
   pointer-events: none;
@@ -206,6 +207,8 @@ button:disabled,
 }
 
 .btn-accent {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -219,18 +222,33 @@ button:disabled,
   letter-spacing: -0.01em;
   white-space: nowrap;
   transform: translate3d(var(--mag-x, 0px), var(--mag-y, 0px), 0);
-  box-shadow: 0 10px 26px color-mix(in srgb, var(--accent) 28%, transparent);
-  transition: background-color 150ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 200ms ease;
+  box-shadow: 0 12px 30px color-mix(in srgb, var(--accent) 36%, transparent);
+  transition: background-color 150ms ease, transform 220ms cubic-bezier(0.34, 1.4, 0.64, 1), box-shadow 220ms ease;
+}
+
+.btn-accent::after {
+  content: "";
+  position: absolute;
+  inset: -40% -60%;
+  background: linear-gradient(
+    115deg,
+    transparent 36%,
+    rgba(255, 255, 255, 0.36) 50%,
+    transparent 64%
+  );
+  transform: translateX(-120%);
+  animation: ctaSheen 4.2s ease-in-out infinite;
+  pointer-events: none;
 }
 
 .btn-accent:hover {
   background: var(--accent-hover);
-  transform: translate3d(var(--mag-x, 0px), calc(var(--mag-y, 0px) - 2px), 0);
-  box-shadow: 0 16px 34px color-mix(in srgb, var(--accent) 42%, transparent);
+  transform: translate3d(var(--mag-x, 0px), calc(var(--mag-y, 0px) - 3px), 0) scale(1.02);
+  box-shadow: 0 18px 42px color-mix(in srgb, var(--accent) 52%, transparent);
 }
 
 .btn-accent:active {
-  transform: translate3d(var(--mag-x, 0px), var(--mag-y, 0px), 0) scale(0.97);
+  transform: translate3d(var(--mag-x, 0px), var(--mag-y, 0px), 0) scale(0.96);
 }
 
 .btn-ghost {
@@ -269,29 +287,52 @@ button:disabled,
   overflow-x: clip;
 }
 
-.hero::before {
+.hero::before,
+.hero::after {
   content: "";
   position: absolute;
-  top: 8%;
-  right: 8%;
-  width: min(520px, 60vw);
-  height: min(520px, 60vw);
   border-radius: 999px;
-  background: radial-gradient(
-    circle,
-    color-mix(in srgb, var(--accent) 22%, transparent) 0%,
-    color-mix(in srgb, var(--logo-b) 10%, transparent) 42%,
-    transparent 72%
-  );
-  filter: blur(44px);
+  filter: blur(52px);
   pointer-events: none;
-  opacity: 0.72;
-  animation: ambientBreath 9s ease-in-out infinite alternate;
   will-change: transform, opacity;
 }
 
+.hero::before {
+  top: 4%;
+  right: 4%;
+  width: min(560px, 65vw);
+  height: min(560px, 65vw);
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--accent) 36%, transparent) 0%,
+    color-mix(in srgb, var(--logo-a) 18%, transparent) 42%,
+    transparent 72%
+  );
+  opacity: 0.9;
+  animation: ambientOrbitA 7.5s ease-in-out infinite alternate;
+}
+
+.hero::after {
+  bottom: 2%;
+  left: -6%;
+  width: min(440px, 50vw);
+  height: min(440px, 50vw);
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--brand-ig) 22%, transparent) 0%,
+    color-mix(in srgb, var(--brand-fb) 14%, transparent) 45%,
+    transparent 74%
+  );
+  opacity: 0.78;
+  animation: ambientOrbitB 9.5s ease-in-out infinite alternate;
+}
+
 [data-theme="light"] .hero::before {
-  opacity: 0.34;
+  opacity: 0.48;
+}
+
+[data-theme="light"] .hero::after {
+  opacity: 0.36;
 }
 
 .hero-grid {
@@ -407,16 +448,43 @@ button:disabled,
   align-items: center;
   gap: 20px;
   min-width: 0;
+  perspective: 1100px;
+  transform: translate3d(0, var(--hero-parallax-y, 0px), 0);
+  will-change: transform;
 }
 
 .hero-shot {
+  position: relative;
   margin: 0;
   width: min(312px, 100%);
   border-radius: 36px;
   overflow: hidden;
   background: var(--bg-surface);
   box-shadow: var(--shadow-device);
-  animation: deviceReveal 560ms cubic-bezier(0.22, 1, 0.36, 1) 110ms both;
+  transform-style: preserve-3d;
+  transform: rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 260ms ease;
+  animation: deviceReveal 680ms cubic-bezier(0.22, 1, 0.36, 1) 120ms both,
+             deviceFloat 5.2s ease-in-out 850ms infinite;
+}
+
+.hero-shot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    circle at var(--glare-x, 50%) var(--glare-y, 30%),
+    rgba(255, 255, 255, 0.16) 0%,
+    transparent 52%
+  );
+  pointer-events: none;
+  opacity: var(--glare-opacity, 0);
+  transition: opacity 220ms ease;
+}
+
+.hero-shot:hover {
+  animation-play-state: paused;
+  box-shadow: 0 38px 90px color-mix(in srgb, var(--accent) 18%, rgba(0, 0, 0, 0.65));
 }
 
 .hero-shot img {
@@ -424,17 +492,17 @@ button:disabled,
   aspect-ratio: 393 / 852;
   object-fit: cover;
   will-change: transform, opacity;
-  transition: opacity 210ms cubic-bezier(0.22, 1, 0.36, 1), transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 300ms cubic-bezier(0.34, 1.25, 0.64, 1);
 }
 
 .hero-shot img.is-swapping-next {
   opacity: 0;
-  transform: translateX(18px) scale(0.985);
+  transform: translateX(40px) scale(0.94);
 }
 
 .hero-shot img.is-swapping-prev {
   opacity: 0;
-  transform: translateX(-18px) scale(0.985);
+  transform: translateX(-40px) scale(0.94);
 }
 
 .stage-tabs {
@@ -839,33 +907,35 @@ button:disabled,
 /* Scroll reveal (defaults visible without JS) */
 .reveal-ready {
   opacity: 0;
-  transform: translateY(20px);
-  transition: opacity 420ms cubic-bezier(0.22, 1, 0.36, 1), transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform: translateY(36px) scale(0.95);
+  transition:
+    opacity 540ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 600ms cubic-bezier(0.22, 1, 0.36, 1);
   transition-delay: var(--reveal-delay, 0ms);
   will-change: opacity, transform;
 }
 
 .reveal-ready.is-visible {
   opacity: 1;
-  transform: translateY(0);
+  transform: translateY(0) scale(1);
 }
 
 /* Keyframes (GPU-only transform / opacity / clip-path) */
 @keyframes heroRise {
   from {
     opacity: 0;
-    transform: translateY(18px);
+    transform: translateY(28px) scale(0.98);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
   }
 }
 
 @keyframes chipPop {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.95);
+    transform: translateY(16px) scale(0.88);
   }
   to {
     opacity: 1;
@@ -876,8 +946,8 @@ button:disabled,
 @keyframes deviceReveal {
   from {
     opacity: 0;
-    transform: translateY(24px) scale(0.96);
-    clip-path: inset(8% 0% 0% 0% round 36px);
+    transform: translateY(42px) scale(0.92);
+    clip-path: inset(12% 0% 0% 0% round 36px);
   }
   to {
     opacity: 1;
@@ -886,19 +956,46 @@ button:disabled,
   }
 }
 
-@keyframes ambientBreath {
+@keyframes deviceFloat {
+  0%, 100% {
+    transform: translateY(0px) rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
+  }
+  50% {
+    transform: translateY(-10px) rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
+  }
+}
+
+@keyframes ambientOrbitA {
   from {
-    transform: translate3d(0, 0, 0) scale(0.96);
+    transform: translate3d(-12px, -10px, 0) scale(0.94);
   }
   to {
-    transform: translate3d(-16px, 14px, 0) scale(1.06);
+    transform: translate3d(-44px, 34px, 0) scale(1.14);
+  }
+}
+
+@keyframes ambientOrbitB {
+  from {
+    transform: translate3d(0, 12px, 0) scale(0.92);
+  }
+  to {
+    transform: translate3d(42px, -28px, 0) scale(1.12);
+  }
+}
+
+@keyframes ctaSheen {
+  0%, 62% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(140%);
   }
 }
 
 @keyframes textSwap {
   from {
     opacity: 0;
-    transform: translateY(5px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
@@ -911,7 +1008,10 @@ button:disabled,
     scroll-behavior: auto;
   }
 
-  .hero::before {
+  .hero::before,
+  .hero::after,
+  .hero-shot,
+  .btn-accent::after {
     animation: none !important;
   }
 
