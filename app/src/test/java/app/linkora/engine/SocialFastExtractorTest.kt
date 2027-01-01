@@ -125,8 +125,8 @@ class SocialFastExtractorTest {
                 "width":720,
                 "height":1280,
                 "cover":"https://p16-sign.tiktokcdn.com/cover.jpg",
-                "playAddr":"https://v16-webapp.tiktokcdn.com/nowatermark.mp4?tk=1",
-                "downloadAddr":"https://v16-webapp.tiktokcdn.com/watermark.mp4?tk=1"
+                "playAddr":"https://v16-webapp.tiktokcdn.com/clean-nw.mp4?tk=1",
+                "downloadAddr":"https://v16-webapp.tiktokcdn.com/wm.mp4?tk=1"
               }
             }}}}}
         """.trimIndent()
@@ -149,8 +149,11 @@ class SocialFastExtractorTest {
         assertEquals("@nasa", plan.media.author)
         assertEquals(15L, plan.media.durationSec)
         assertEquals(720, plan.tracks[0].height)
-        assertEquals("https://v16-webapp.tiktokcdn.com/nowatermark.mp4?tk=1", plan.tracks[0].url)
-        assertTrue("no watermarked URL", plan.tracks.none { it.url.contains("watermark") })
+        assertEquals("https://v16-webapp.tiktokcdn.com/clean-nw.mp4?tk=1", plan.tracks[0].url)
+        assertTrue(
+            "watermarked downloadAddr must be ignored",
+            plan.tracks.none { it.url == "https://v16-webapp.tiktokcdn.com/wm.mp4?tk=1" },
+        )
         assertEquals(headers, plan.tracks[0].requestHeaders)
         assertTrue(plan.media.formats.any { it.formatId == "tiktok-720p" })
         assertTrue(plan.media.formats.any { it.formatId == "mp3-320" })

@@ -611,7 +611,8 @@ object SocialFastExtractor {
     // ---- TikTok (mobile SSR JSON; playAddr is watermark-free) ----
 
     internal fun extractTikTokVideoId(url: String): String? =
-        Regex("""(?i)tiktok\.com/(?:@[^/\s]+/)?video/(\d{15,22})""")
+        // `@` may be empty in the lightweight `/@/video/<id>?_r=1` page URL.
+        Regex("""(?i)tiktok\.com/(?:@[^/\s]*/)?video/(\d{15,22})""")
             .find(url)?.groupValues?.getOrNull(1)
             ?: Regex("""(?i)tiktok\.com/v/(\d{15,22})\.html""")
                 .find(url)?.groupValues?.getOrNull(1)
