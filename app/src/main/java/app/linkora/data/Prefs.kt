@@ -27,6 +27,11 @@ class Prefs(context: Context) {
             .getOrDefault(ThemeMode.DARK)
         set(v) = sp.edit().putString("theme", v.name).apply()
 
+    /** Subtle flowing cinema wave background (pure Compose Canvas, 0 APK cost). */
+    var ambientMotion: Boolean
+        get() = sp.getBoolean("ambient_motion", true)
+        set(v) = sp.edit().putBoolean("ambient_motion", v).apply()
+
     /** True once the first-launch onboarding has been finished or skipped. */
     var onboardingDone: Boolean
         get() = sp.getBoolean("onboarding_done", false)

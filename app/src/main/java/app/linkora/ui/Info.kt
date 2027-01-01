@@ -80,7 +80,7 @@ fun InfoScreen(
     }
 
     LazyColumn(
-        Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 20.dp),
+        Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Transparent).padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {

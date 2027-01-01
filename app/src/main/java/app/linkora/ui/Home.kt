@@ -6,7 +6,9 @@ import android.os.Build
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
@@ -93,6 +95,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -468,7 +471,7 @@ fun HomeScreen(
     }
 
     LazyColumn(
-        Modifier.fillMaxSize().background(c.canvas)
+        Modifier.fillMaxSize().background(Color.Transparent)
             .ambientGlow(c.accent, alpha = 0.08f)
             .padding(horizontal = 18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -499,7 +502,15 @@ fun HomeScreen(
                         }
                     }
                     Spacer(Modifier.width(10.dp))
-                    IconCircle(if (c.isDark) Icons.Filled.LightMode else Icons.Filled.DarkMode) { onToggleTheme() }
+                    Box(
+                        Modifier.size(42.dp).clip(CircleShape)
+                            .background(c.surface)
+                            .border(1.dp, c.border, CircleShape)
+                            .clickable { onToggleTheme() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ThemeToggleIcon(isDark = c.isDark, tint = c.ink, modifier = Modifier.size(21.dp))
+                    }
                     Spacer(Modifier.width(10.dp))
                     if (avatarSeed != null) {
                         UserAvatar(
@@ -564,13 +575,20 @@ fun HomeScreen(
                         }
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
-                    Text(
-                        when {
+                    AnimatedContent(
+                        targetState = when {
                             linkText.isBlank() -> "Paste"
                             loaded -> "Clear"
                             else -> "Fetch"
                         },
-                        color = c.ink, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        transitionSpec = {
+                            (fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 3 }) togetherWith
+                                (fadeOut(tween(120)) + slideOutVertically(tween(140)) { -it / 3 })
+                        },
+                        label = "pasteBtnLabel",
+                    ) { label ->
+                        Text(label, color = c.ink, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
+                    }
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -600,6 +618,7 @@ fun HomeScreen(
                             "Video resolutions and MP3 options appear instantly. " +
                                 "No account needed — history stays on this phone.",
                             color = c.secondaryInk, fontSize = 13.5.sp,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
@@ -1521,8 +1540,7 @@ private fun LoadingCard(
             Thumb(thumb, MediaKind.VIDEO,
                 Modifier.fillMaxWidth().aspectRatio(16f / 9f), corner = 18)
         } else {
-            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(18.dp)).background(c.raised))
+            SkeletonShimmerBox(Modifier.fillMaxWidth().aspectRatio(16f / 9f), corner = 18)
         }
         Spacer(Modifier.height(14.dp))
         if (!state.previewTitle.isNullOrBlank()) {
@@ -1538,8 +1556,7 @@ private fun LoadingCard(
             SkeletonShimmerBox(Modifier.fillMaxWidth(0.5f).height(14.dp), corner = 7)
         }
         Spacer(Modifier.height(16.dp))
-        Text("Resolving streams", color = c.ink, fontWeight = FontWeight.Bold,
-            fontSize = 14.5.sp)
+        ShimmerStatusText("Resolving streams")
         Spacer(Modifier.height(4.dp))
         Text("Checking 4K / 1080p video and 320 kbps audio tracks",
             color = c.secondaryInk, fontSize = 12.5.sp)

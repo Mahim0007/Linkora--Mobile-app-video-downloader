@@ -152,7 +152,7 @@ fun AuthScreen(
     // scrolls the focused field into view instead of hiding it
     // behind the keyboard.
     Column(
-        Modifier.fillMaxSize().background(c.canvas).imePadding()
+        Modifier.fillMaxSize().background(Color.Transparent).imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 22.dp),
     ) {
@@ -303,9 +303,18 @@ fun AuthScreen(
                     CircularProgressIndicator(color = c.accent)
                 }
             } else {
+                val authDisabledReason = when {
+                    !email.trim().contains("@") -> "Enter a valid email first"
+                    create && !emailsMatch -> "Emails don't match"
+                    create && password.length < 10 -> "Use a 10+ character password"
+                    create && !passwordsMatch -> "Passwords don't match"
+                    password.isEmpty() -> "Enter your password"
+                    else -> null
+                }
                 PrimaryButton(
                     text = if (create) "Create account" else "Sign in",
                     enabled = formValid,
+                    disabledReason = authDisabledReason,
                 ) { onAuth(create, email.trim(), password) }
             }
             Spacer(Modifier.height(20.dp))
@@ -419,7 +428,7 @@ fun ProfileScreen(
         }
     }
     LazyColumn(
-        Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 20.dp),
+        Modifier.fillMaxSize().background(Color.Transparent).padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -794,6 +803,8 @@ fun SettingsScreen(
     prefs: Prefs,
     themeMode: ThemeMode,
     onThemeChange: (ThemeMode) -> Unit,
+    ambientMotion: Boolean = prefs.ambientMotion,
+    onAmbientMotionChange: (Boolean) -> Unit = { prefs.ambientMotion = it },
     onBack: () -> Unit,
     onOpenStorage: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
@@ -875,7 +886,7 @@ fun SettingsScreen(
 
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 20.dp),
+        modifier = Modifier.fillMaxSize().background(Color.Transparent).padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -964,14 +975,6 @@ fun SettingsScreen(
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
                                     onThemeChange(mode)
-                                    // Tapping System smooth-scrolls the
-                                    // settings list to the Appearance
-                                    // section (item index 2).
-                                    if (mode == ThemeMode.SYSTEM) {
-                                        scope.launch {
-                                            listState.animateScrollToItem(2)
-                                        }
-                                    }
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -984,6 +987,12 @@ fun SettingsScreen(
                     }
                 }
             }
+            Spacer(Modifier.height(10.dp))
+            SwitchRow(
+                "Ambient motion background",
+                "Gentle flowing wave behind screens (0 MB cost)",
+                ambientMotion,
+            ) { onAmbientMotionChange(it) }
             }
         }
         item {
@@ -1781,7 +1790,7 @@ fun DownloadsScreen(
     val totalBytes = saved.sumOf { it.totalBytes }
 
     LazyColumn(
-        Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 20.dp),
+        Modifier.fillMaxSize().background(Color.Transparent).padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {

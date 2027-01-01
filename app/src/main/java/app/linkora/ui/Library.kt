@@ -218,7 +218,7 @@ fun LibraryScreen(
         selectedIds = emptySet()
     }
 
-    Box(Modifier.fillMaxSize().background(c.canvas)) {
+    Box(Modifier.fillMaxSize().background(Color.Transparent)) {
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -422,7 +422,9 @@ fun LibraryScreen(
                     Text(
                         "${visible.size} result${if (visible.size == 1) "" else "s"}",
                         color = c.secondaryInk, fontSize = 12.5.sp,
-                        fontFamily = MonoFont, modifier = Modifier.weight(1f),
+                        fontFamily = MonoFont,
+                        style = TextStyle(fontFeatureSettings = TabularMonoFeatures),
+                        modifier = Modifier.weight(1f),
                     )
                     Text(
                         "Clear filters", color = c.accent, fontSize = 12.5.sp,

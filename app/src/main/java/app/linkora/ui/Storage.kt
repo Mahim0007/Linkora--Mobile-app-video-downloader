@@ -49,10 +49,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,6 +62,8 @@ import app.linkora.data.DownloadItem
 import app.linkora.data.DownloadState
 import app.linkora.download.PublicDownloads
 import app.linkora.theme.LocalLinkoraColors
+import app.linkora.theme.MonoFont
+import app.linkora.theme.TabularMonoFeatures
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -326,7 +330,7 @@ fun StorageScreen(
     }
 
     LazyColumn(
-        Modifier.fillMaxSize().background(c.canvas).padding(horizontal = 20.dp),
+        Modifier.fillMaxSize().background(Color.Transparent).padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -511,39 +515,38 @@ fun StorageScreen(
             onDismissRequest = { confirmDeleteAll = false },
             title = { Text("Delete all downloads?") },
             text = {
-                Text(
-                    "All ${saved.size + orphanFiles.size} download files " +
-                        "(${formatStorageBytes(downloadsBytes)}) will be " +
-                        "permanently deleted from this phone, along with " +
-                        "their history entries" +
-                        if (orphanFiles.isNotEmpty())
-                            ", including ${orphanFiles.size} files no longer " +
-                                "listed in the Library (left by Clear history)"
-                        else "" +
-                        ". Downloads still in progress are not touched. " +
-                        "This cannot be undone."
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDeleteAll = false
-                    // Snapshot orphans first: the callback removes
-                    // saved files + history; the sweep then removes
-                    // only the unlisted files seen at confirm time,
-                    // so a download finishing right now is safe.
-                    val orphans = orphanFiles
-                    onDeleteAllDownloads()
-                    scope.launch {
-                        withContext(Dispatchers.IO) {
-                            orphans.forEach { PublicDownloads.delete(context, it.first) }
-                        }
-                        message = "All downloads deleted."
-                        cacheRefresh++
-                    }
-                }) {
-                    Text("Delete all", color = c.accent, fontWeight = FontWeight.Bold)
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(
+                        "All ${saved.size + orphanFiles.size} download files " +
+                            "(${formatStorageBytes(downloadsBytes)}) will be " +
+                            "permanently deleted from this phone, along with " +
+                            "their history entries" +
+                            if (orphanFiles.isNotEmpty())
+                                ", including ${orphanFiles.size} files no longer " +
+                                    "listed in the Library (left by Clear history)"
+                            else "" +
+                            ". Downloads still in progress are not touched. " +
+                            "This cannot be undone."
+                    )
+                    // Rule 101: slide to confirm irreversible bulk deletion.
+                    SlideToConfirmButton(
+                        text = "Slide to delete all",
+                        onConfirmed = {
+                            confirmDeleteAll = false
+                            val orphans = orphanFiles
+                            onDeleteAllDownloads()
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    orphans.forEach { PublicDownloads.delete(context, it.first) }
+                                }
+                                message = "All downloads deleted."
+                                cacheRefresh++
+                            }
+                        },
+                    )
                 }
             },
+            confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { confirmDeleteAll = false }) { Text("Cancel") }
             },
@@ -566,7 +569,11 @@ private fun StorageStatRow(icon: ImageVector, title: String, subtitle: String, v
             Text(title, color = c.ink, fontWeight = FontWeight.SemiBold, fontSize = 15.5.sp)
             Text(subtitle, color = c.secondaryInk, fontSize = 12.5.sp)
         }
-        Text(value, color = c.ink, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+        Text(
+            value, color = c.ink, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp,
+            fontFamily = MonoFont,
+            style = TextStyle(fontFeatureSettings = TabularMonoFeatures),
+        )
     }
 }
 

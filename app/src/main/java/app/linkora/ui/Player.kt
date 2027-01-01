@@ -167,7 +167,7 @@ fun PlayerScreen(
         !PublicDownloads.exists(context, item.filePath)
     ) {
         Column(
-            Modifier.fillMaxSize().background(c.canvas).padding(32.dp),
+            Modifier.fillMaxSize().background(Color.Transparent).padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -867,7 +867,7 @@ private fun PlayerContent(
     }
 
     Column(
-        Modifier.fillMaxSize().background(c.canvas)
+        Modifier.fillMaxSize().background(Color.Transparent)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp),
     ) {

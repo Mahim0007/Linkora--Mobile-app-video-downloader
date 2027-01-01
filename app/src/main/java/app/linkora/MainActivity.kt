@@ -225,6 +225,7 @@ private fun LinkoraRoot(
     onPlayerOpened: () -> Unit,
 ) {
     var themeMode by remember { mutableStateOf(app.prefs.themeMode) }
+    var ambientMotion by remember { mutableStateOf(app.prefs.ambientMotion) }
     LinkoraTheme(themeMode) {
         val c = LocalLinkoraColors.current
         val scope = rememberCoroutineScope()
@@ -570,6 +571,10 @@ private fun LinkoraRoot(
             ),
             contentAlignment = Alignment.TopCenter,
         ) {
+        app.linkora.ui.AmbientWaveBackground(
+            enabled = ambientMotion && !playerFullscreen && !VideoPip.inPip,
+            modifier = Modifier.fillMaxSize(),
+        )
         Box(
             Modifier.then(
                 if (capContentWidth) {
@@ -711,6 +716,8 @@ private fun LinkoraRoot(
             Screen.SETTINGS -> SettingsScreen(
                 prefs = app.prefs, themeMode = themeMode,
                 onThemeChange = { themeMode = it; app.prefs.themeMode = it },
+                ambientMotion = ambientMotion,
+                onAmbientMotionChange = { ambientMotion = it; app.prefs.ambientMotion = it },
                 onBack = { screen = settingsReturn },
                 onOpenStorage = {
                     storageReturn = Screen.SETTINGS; screen = Screen.STORAGE
@@ -738,7 +745,7 @@ private fun LinkoraRoot(
                 },
             )
             Screen.MAIN -> Scaffold(
-                containerColor = if (playerFullscreen || VideoPip.inPip) Color.Black else c.canvas,
+                containerColor = if (playerFullscreen || VideoPip.inPip) Color.Black else Color.Transparent,
                 bottomBar = {
                     // Hidden while typing so it doesn't float above
                     // the keyboard and eat form space.
