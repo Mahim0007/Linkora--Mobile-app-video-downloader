@@ -33,6 +33,10 @@ object Updater {
     private const val RELEASES_PAGE =
         "https://github.com/Mahim0007/Linkora--Mobile-app-video-downloader/releases/latest"
 
+    /** A real release APK is ~50-60 MB; anything smaller is a placeholder
+     *  or an asset that is still being uploaded. */
+    private const val MIN_APK_BYTES = 5L * 1024L * 1024L
+
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
@@ -46,11 +50,101 @@ object Updater {
         }
 
     /**
+     * True when this run must never show the in-app update popup:
+     *  - debug builds,
+     *  - CI/emulator test builds (`IS_TEST_BUILD`: x86_64 ABI or -PciTest=true),
+     *  - any release build running on an emulator (local dev/testing).
+     *
+     * Published arm64-v8a / armeabi-v7a release builds on real phones
+     * return false, so only they check for official releases.
+     */
+    fun isTestBuild(): Boolean =
+        BuildConfig.DEBUG || BuildConfig.IS_TEST_BUILD || isEmulator()
+
+    /**
+     * Pure check, unit-testable: detects AVD/emulator fingerprints without
+     * touching Android APIs (fields are passed in; null-safe for JVM tests).
+     */
+    internal fun isEmulatorFingerprint(
+        fingerprint: String?,
+        model: String?,
+        product: String?,
+        hardware: String?,
+    ): Boolean {
+        val fp = fingerprint.orEmpty().lowercase()
+        val md = model.orEmpty().lowercase()
+        val pr = product.orEmpty().lowercase()
+        val hw = hardware.orEmpty().lowercase()
+        return fp.startsWith("generic") ||
+            "emulator" in fp ||
+            "sdk_gphone" in md ||
+            "emulator" in md ||
+            "android sdk built for" in md ||
+            pr.startsWith("sdk") ||
+            "emulator" in pr ||
+            hw == "goldfish" || "ranchu" in hw || "goldfish" in hw || "vbox" in hw
+    }
+
+    private fun isEmulator(): Boolean = isEmulatorFingerprint(
+        Build.FINGERPRINT, Build.MODEL, Build.PRODUCT, Build.HARDWARE,
+    )
+
+    /**
+     * Total APK size from a `Range: bytes=0-0` probe response, or null when
+     * the asset is missing/not a download (pure, unit-testable).
+     * GitHub answers with `Content-Range: bytes 0-0/<total>` (206); some
+     * CDNs fall back to `Content-Length` on a 200.
+     */
+    internal fun parseAssetTotalSize(contentRange: String?, contentLength: String?): Long? {
+        val fromRange = contentRange
+            ?.substringAfterLast('/')
+            ?.trim()
+            ?.toLongOrNull()
+        if (fromRange != null && fromRange > 0L) return fromRange
+        return contentLength?.trim()?.toLongOrNull()?.takeIf { it > 0L }
+    }
+
+    /**
+     * Verify the release's APK asset is actually present and downloadable
+     * before offering the update. A tag can exist for several minutes
+     * before the signed APK finishes uploading (or a release can be
+     * created without assets) — showing the popup in that window made
+     * "Update now" fail with 403/404. Cost: one tiny range request, and
+     * only when a newer tag already exists.
+     */
+    private fun probeReadyApkSize(apkUrl: String): Long? {
+        return try {
+            val probeClient = http.newBuilder()
+                .callTimeout(12, TimeUnit.SECONDS)
+                .build()
+            val req = Request.Builder().url(apkUrl)
+                .header("Range", "bytes=0-0")
+                .header("Accept", "application/octet-stream")
+                .build()
+            probeClient.newCall(req).execute().use { resp ->
+                if (resp.code != 206 && resp.code != 200) return null
+                val total = parseAssetTotalSize(
+                    resp.header("Content-Range"),
+                    resp.header("Content-Length"),
+                )
+                if (total != null && total >= MIN_APK_BYTES) total else null
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
      * Uses the releases/latest redirect instead of the GitHub API:
      * the unauthenticated API is rate-limited (60/hr per IP) and was
      * silently failing, so update popups never appeared.
+     *
+     * Never returns an update for test builds (debug / CI emulator runs),
+     * and only returns one when the official release's APK asset is
+     * actually uploaded and downloadable.
      */
     suspend fun check(): UpdateInfo? = withContext(Dispatchers.IO) {
+        if (isTestBuild()) return@withContext null
         runCatching {
             val noRedirect = http.newBuilder().followRedirects(false).build()
             val req = Request.Builder().url(RELEASES_PAGE).head().build()
@@ -64,14 +158,17 @@ object Updater {
                 return@withContext null
             }
             val assetName = apkAssetNameForAbis(Build.SUPPORTED_ABIS)
+            val apkUrl = "https://github.com/Mahim0007/" +
+                "Linkora--Mobile-app-video-downloader/releases/download/" +
+                "v$tag/$assetName"
+            // Official release only: wait until the signed APK is uploaded.
+            val size = probeReadyApkSize(apkUrl) ?: return@withContext null
             UpdateInfo(
                 versionName = tag,
                 notes = "Linkora $tag is ready. Update inside the app; " +
                     "your history and files stay.",
-                apkUrl = "https://github.com/Mahim0007/" +
-                    "Linkora--Mobile-app-video-downloader/releases/download/" +
-                    "v$tag/$assetName",
-                sizeBytes = 0,
+                apkUrl = apkUrl,
+                sizeBytes = size,
             )
         }.getOrNull()
     }
@@ -94,7 +191,14 @@ object Updater {
         val out = File(dir, "linkora-${info.versionName}.apk")
         val req = Request.Builder().url(info.apkUrl).build()
         http.newCall(req).execute().use { resp ->
-            check(resp.isSuccessful) { "Download failed (${resp.code})" }
+            if (!resp.isSuccessful) {
+                val hint = if (resp.code == 403 || resp.code == 404) {
+                    "This update isn't available yet. Try again in a few minutes."
+                } else {
+                    "Download failed (${resp.code})"
+                }
+                error(hint)
+            }
             val body = resp.body ?: error("Empty response")
             val total = if (body.contentLength() > 0) body.contentLength() else info.sizeBytes
             var done = 0L
