@@ -572,8 +572,9 @@ private fun LinkoraRoot(
             ),
             contentAlignment = Alignment.TopCenter,
         ) {
+        val playingVideo = screen == Screen.MAIN && tab == Tab.PLAYER && playing?.kind == MediaKind.VIDEO
         AmbientWaveBackground(
-            enabled = ambientMotion && !playerFullscreen && !VideoPip.inPip,
+            enabled = ambientMotion && !playerFullscreen && !VideoPip.inPip && !playingVideo,
             modifier = Modifier.fillMaxSize(),
         )
         Box(

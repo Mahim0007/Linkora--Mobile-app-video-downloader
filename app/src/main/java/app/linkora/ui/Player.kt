@@ -92,11 +92,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.session.MediaController
 import androidx.media3.ui.PlayerView
 import app.linkora.data.DownloadItem
@@ -312,6 +318,7 @@ private fun audioMediaItem(context: Context, entry: DownloadItem): MediaItem {
         .build()
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 private fun VideoPlayerHost(
     item: DownloadItem,
@@ -325,11 +332,36 @@ private fun VideoPlayerHost(
 ) {
     val context = LocalContext.current
     val player = remember(item.id) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(PublicDownloads.playableUri(context, item.filePath!!)))
-            prepare()
-            playWhenReady = true
-        }
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+            .apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    forceEnableMediaCodecAsynchronousQueueing()
+                }
+            }
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 30_000, 500, 1_000)
+            .setTargetBufferBytes(32 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        ExoPlayer.Builder(context, renderersFactory)
+            .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            .build()
+            .apply {
+                videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+                videoChangeFrameRateStrategy =
+                    C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
+                setMediaItem(MediaItem.fromUri(PublicDownloads.playableUri(context, item.filePath!!)))
+                prepare()
+                playWhenReady = true
+            }
     }
     DisposableEffect(item.id) {
         // Don't let background audio talk over the video.
@@ -676,6 +708,7 @@ private fun PlayerContent(
                         PlayerView(ctx).apply {
                             this.player = player
                             useController = false
+                            keepScreenOn = true
                             resizeMode =
                                 androidx.media3.ui.AspectRatioFrameLayout
                                     .RESIZE_MODE_ZOOM
@@ -688,10 +721,10 @@ private fun PlayerContent(
                         }
                     },
                     update = { view ->
-                        view.player = player
-                        view.resizeMode =
-                            androidx.media3.ui.AspectRatioFrameLayout
-                                .RESIZE_MODE_ZOOM
+                        if (view.player !== player) view.player = player
+                        val zoom = androidx.media3.ui.AspectRatioFrameLayout
+                            .RESIZE_MODE_ZOOM
+                        if (view.resizeMode != zoom) view.resizeMode = zoom
                         if (view.layoutParams?.width !=
                                 ViewGroup.LayoutParams.MATCH_PARENT ||
                             view.layoutParams?.height !=
@@ -701,8 +734,8 @@ private fun PlayerContent(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                             )
+                            view.requestLayout()
                         }
-                        view.requestLayout()
                     },
                     onRelease = { it.player = null },
                     modifier = Modifier.fillMaxSize(),
@@ -719,6 +752,8 @@ private fun PlayerContent(
                     PlayerView(ctx).apply {
                         this.player = player
                         useController = false
+                        keepScreenOn = true
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
                         resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -726,7 +761,7 @@ private fun PlayerContent(
                         )
                     }
                 },
-                update = { it.player = player },
+                update = { if (it.player !== player) it.player = player },
                 onRelease = { it.player = null },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -910,6 +945,8 @@ private fun PlayerContent(
                     PlayerView(ctx).apply {
                         this.player = player
                         useController = false
+                        keepScreenOn = true
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
                         resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -917,6 +954,7 @@ private fun PlayerContent(
                         )
                     }
                 },
+                update = { if (it.player !== player) it.player = player },
                 onRelease = { it.player = null },
                 modifier = Modifier.fillMaxSize(),
             )

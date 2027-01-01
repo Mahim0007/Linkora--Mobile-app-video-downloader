@@ -24,6 +24,7 @@
 
     <application
         android:name=".LinkoraApp"
+        android:hardwareAccelerated="true"
         android:extractNativeLibs="true"
         android:allowBackup="true"
         android:enableOnBackInvokedCallback="true"
