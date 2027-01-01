@@ -630,6 +630,8 @@ object YouTubeFastExtractor {
             (vLen.toFloat() / (vLen + aLen).toFloat() * 94f).coerceIn(70f, 92f)
         } else 94f
 
+        val audioDone = if (audio != null && audioTmp != null) CountDownLatch(1) else null
+        var audioThread: Thread? = null
         try {
             // Download audio concurrently while video downloads so large videos (e.g. 700 MB)
             // never pause at ~90% waiting for the audio stream to start afterward.
@@ -644,8 +646,7 @@ object YouTubeFastExtractor {
             }
 
             val audioError = AtomicReference<Throwable?>(null)
-            val audioDone = if (audio != null && audioTmp != null) CountDownLatch(1) else null
-            val audioThread = if (audio != null && audioTmp != null && audioDone != null) {
+            audioThread = if (audio != null && audioTmp != null && audioDone != null) {
                 Thread({
                     try {
                         downloadStreamChunked(
@@ -740,8 +741,9 @@ object YouTubeFastExtractor {
             onProgress(100f)
             return outFile
         } finally {
-            if (audioThread != null && audioThread.isAlive) {
-                audioThread.interrupt()
+            val t = audioThread
+            if (t != null && t.isAlive) {
+                t.interrupt()
                 runCatching { audioDone?.await(2L, java.util.concurrent.TimeUnit.SECONDS) }
             }
             runCatching { videoTmp.delete() }
