@@ -396,6 +396,31 @@ button:disabled,
   gap: 8px;
 }
 
+.live-version b {
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.live-dot {
+  position: relative;
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--success);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--success) 75%, transparent);
+}
+
+.live-dot::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 999px;
+  border: 1.5px solid var(--success);
+  opacity: 0;
+  animation: liveSonar 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
 .platform-row {
   margin-top: 28px;
   display: flex;
@@ -453,8 +478,99 @@ button:disabled,
   will-change: transform;
 }
 
+.hero-visual {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: min(440px, 100%);
+  padding: 18px 0 26px;
+}
+
+.orbit-gfx {
+  position: absolute;
+  width: min(560px, 128%);
+  aspect-ratio: 1 / 1;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.72;
+}
+
+[data-theme="light"] .orbit-gfx {
+  opacity: 0.5;
+}
+
+.orbit-ring {
+  transform-origin: 280px 280px;
+  will-change: transform;
+}
+
+.orbit-ring-outer {
+  animation: orbitSpinCW 26s linear infinite;
+}
+
+.orbit-ring-inner {
+  animation: orbitSpinCCW 19s linear infinite;
+}
+
+.orbit-arc {
+  transform-origin: 280px 280px;
+  animation: orbitSpinCW 8.5s linear infinite;
+  filter: drop-shadow(0 0 8px color-mix(in srgb, var(--accent) 65%, transparent));
+}
+
+.orbit-node {
+  filter: drop-shadow(0 0 6px currentColor);
+  animation: nodePulse 2.8s ease-in-out infinite alternate;
+}
+
+.hero-wave {
+  position: absolute;
+  bottom: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+  height: 36px;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.6;
+}
+
+.hero-wave span {
+  display: block;
+  width: 4px;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(180deg, var(--logo-a), var(--accent));
+  transform-origin: bottom center;
+  animation: waveBar 1.25s ease-in-out infinite alternate;
+}
+
+.hero-wave span:nth-child(2n) { animation-duration: 0.95s; background: linear-gradient(180deg, var(--brand-ig), var(--accent)); }
+.hero-wave span:nth-child(3n) { animation-duration: 1.5s; }
+.hero-wave span:nth-child(1) { animation-delay: 0.05s; }
+.hero-wave span:nth-child(2) { animation-delay: 0.22s; }
+.hero-wave span:nth-child(3) { animation-delay: 0.4s; }
+.hero-wave span:nth-child(4) { animation-delay: 0.14s; }
+.hero-wave span:nth-child(5) { animation-delay: 0.55s; }
+.hero-wave span:nth-child(6) { animation-delay: 0.3s; }
+.hero-wave span:nth-child(7) { animation-delay: 0.1s; }
+.hero-wave span:nth-child(8) { animation-delay: 0.46s; }
+.hero-wave span:nth-child(9) { animation-delay: 0.18s; }
+.hero-wave span:nth-child(10) { animation-delay: 0.6s; }
+.hero-wave span:nth-child(11) { animation-delay: 0.34s; }
+.hero-wave span:nth-child(12) { animation-delay: 0.08s; }
+.hero-wave span:nth-child(13) { animation-delay: 0.5s; }
+.hero-wave span:nth-child(14) { animation-delay: 0.26s; }
+.hero-wave span:nth-child(15) { animation-delay: 0.42s; }
+
 .hero-shot {
   position: relative;
+  z-index: 1;
   margin: 0;
   width: min(312px, 100%);
   border-radius: 36px;
@@ -992,6 +1108,37 @@ button:disabled,
   }
 }
 
+@keyframes orbitSpinCW {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes orbitSpinCCW {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+
+@keyframes nodePulse {
+  from { opacity: 0.65; }
+  to { opacity: 1; }
+}
+
+@keyframes liveSonar {
+  0% {
+    transform: scale(0.75);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(2.3);
+    opacity: 0;
+  }
+}
+
+@keyframes waveBar {
+  0% { transform: scaleY(0.18); opacity: 0.45; }
+  100% { transform: scaleY(1); opacity: 0.95; }
+}
+
 @keyframes textSwap {
   from {
     opacity: 0;
@@ -1011,7 +1158,12 @@ button:disabled,
   .hero::before,
   .hero::after,
   .hero-shot,
-  .btn-accent::after {
+  .btn-accent::after,
+  .orbit-ring,
+  .orbit-arc,
+  .orbit-node,
+  .hero-wave span,
+  .live-dot::after {
     animation: none !important;
   }
 

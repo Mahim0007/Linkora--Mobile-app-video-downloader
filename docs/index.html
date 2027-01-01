@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css?v=3">
+  <link rel="stylesheet" href="./styles.css?v=4">
 </head>
 <body>
   <header class="site-header">
@@ -92,7 +92,7 @@
           </div>
 
           <div class="release-meta" aria-live="polite">
-            <span data-release-version>v1.5.3</span>
+            <span class="live-version"><i class="live-dot" aria-hidden="true"></i><b data-release-version>v1.5.3</b></span>
             <span data-release-size>55.8 MB installer</span>
             <span>Android 7.0+ (arm64-v8a)</span>
             <span>No ads or login</span>
@@ -123,9 +123,43 @@
         </div>
 
         <div class="hero-stage">
-          <figure class="hero-shot">
-            <img id="heroPreview" src="./assets/home-dark.png" data-screen="home" alt="Linkora Android home screen showing YouTube link preview and quick download controls" width="393" height="852">
-          </figure>
+          <div class="hero-visual">
+            <svg class="orbit-gfx" viewBox="0 0 560 560" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="orbitGradA" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#ff2d55" stop-opacity="0.85"/>
+                  <stop offset="50%" stop-color="#d92d20" stop-opacity="0.2"/>
+                  <stop offset="100%" stop-color="#e1306c" stop-opacity="0.7"/>
+                </linearGradient>
+                <linearGradient id="orbitGradB" x1="100%" y1="0%" x2="0%" y2="100%">
+                  <stop offset="0%" stop-color="#3ecf8e" stop-opacity="0.55"/>
+                  <stop offset="50%" stop-color="#1877f2" stop-opacity="0.18"/>
+                  <stop offset="100%" stop-color="#ff4500" stop-opacity="0.65"/>
+                </linearGradient>
+              </defs>
+              <g class="orbit-ring orbit-ring-outer">
+                <circle cx="280" cy="280" r="246" stroke="url(#orbitGradA)" stroke-width="1.5" stroke-dasharray="14 18"/>
+                <circle class="orbit-node" cx="280" cy="34" r="6" fill="#ff2d55"/>
+                <circle class="orbit-node" cx="526" cy="280" r="4.5" fill="#d92d20"/>
+                <circle class="orbit-node" cx="280" cy="526" r="5" fill="#e1306c"/>
+              </g>
+              <g class="orbit-ring orbit-ring-inner">
+                <circle cx="280" cy="280" r="196" stroke="url(#orbitGradB)" stroke-width="1.5" stroke-dasharray="8 14"/>
+                <circle class="orbit-node" cx="84" cy="280" r="4.5" fill="#3ecf8e"/>
+                <circle class="orbit-node" cx="418" cy="142" r="4" fill="#1877f2"/>
+                <circle class="orbit-node" cx="142" cy="418" r="4" fill="#ff4500"/>
+              </g>
+              <circle class="orbit-arc" cx="280" cy="280" r="221" stroke="url(#orbitGradA)" stroke-width="2" stroke-linecap="round" stroke-dasharray="110 1280"/>
+            </svg>
+            <div class="hero-wave" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span>
+              <span></span><span></span><span></span><span></span><span></span>
+              <span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <figure class="hero-shot">
+              <img id="heroPreview" src="./assets/home-dark.png" data-screen="home" alt="Linkora Android home screen showing YouTube link preview and quick download controls" width="393" height="852">
+            </figure>
+          </div>
           <div class="stage-tabs" role="tablist" aria-label="App screen preview">
             <button class="stage-tab" type="button" role="tab" aria-selected="true" data-target="home">Grab</button>
             <button class="stage-tab" type="button" role="tab" aria-selected="false" data-target="format">Quality</button>
@@ -318,6 +352,6 @@
     </div>
   </footer>
 
-  <script src="./app.js?v=3" defer></script>
+  <script src="./app.js?v=4" defer></script>
 </body>
 </html>
