@@ -235,4 +235,5 @@ object PlatformColors {
     val Facebook = Color(0xFF1877F2)
     val X = Color(0xFF9CA3AF)
     val Reddit = Color(0xFFFF4500)
+    val TikTok = Color(0xFFFE2C55)
 }

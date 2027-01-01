@@ -106,7 +106,7 @@ fun OnboardingScreen(onFinish: () -> Unit) {
             Spacer(Modifier.height(12.dp))
             Text(
                 when (page) {
-                    0 -> "Copy a link from YouTube, Instagram, Facebook, X or Reddit " +
+                    0 -> "Copy a link from YouTube, Instagram, Facebook, X, Reddit or TikTok " +
                         "and open Linkora — it spots the link and shows a preview " +
                         "right away. You can also paste or share a link manually. " +
                         "No account needed."
@@ -234,7 +234,7 @@ private fun PasteLinkVisual() {
         ) {
             Platform.supported.forEach { PlatformBadge(it, compact = true) }
             Text(
-                "5 platforms", color = c.mutedInk, fontSize = 12.5.sp,
+                "6 platforms", color = c.mutedInk, fontSize = 12.5.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(top = 6.dp),
             )

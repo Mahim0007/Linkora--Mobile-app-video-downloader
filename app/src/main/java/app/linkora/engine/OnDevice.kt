@@ -908,6 +908,63 @@ object OnDevice {
     }
 
     /**
+     * Fast-path-only resolve (no yt-dlp Python boot, no server): YouTube
+     * single video plus the pure-OkHttp Reddit/X/Instagram/Facebook/TikTok
+     * probes, then the in-memory cache. Returns null on a miss so callers
+     * fall through to the server or yt-dlp. [Api.resolve] calls this even
+     * when a server is configured, so social links still resolve on-device
+     * in 1-3 s and leave a warm fast-download plan behind.
+     */
+    fun fastResolve(context: Context, url: String): ResolveResult? {
+        val key = cacheKey(url)
+        synchronized(cache) {
+            cache[key]?.let {
+                if (System.currentTimeMillis() - it.at < 30 * 60 * 1000 &&
+                    it.result is ResolveResult.Ok
+                ) {
+                    return it.result
+                }
+            }
+        }
+        val startedAt = System.currentTimeMillis()
+        if (YouTubeFastExtractor.isSingleYouTubeVideo(url)) {
+            val fast = runCatching {
+                val media = YouTubeFastExtractor.resolve(url)
+                val ok = ResolveResult.Ok(media)
+                synchronized(cache) {
+                    cache[key] = Cached(System.currentTimeMillis(), ok)
+                }
+                Log.i(
+                    "LinkoraEngine",
+                    "fastResolve youtube took ${System.currentTimeMillis() - startedAt} ms",
+                )
+                ok
+            }.getOrNull()
+            if (fast != null) return fast
+        }
+        val normalized = normalizeUrl(url)
+        val platform = Platform.fromUrl(normalized)
+        if (SocialFastExtractor.supports(platform) &&
+            "list=" !in normalized && "/playlist" !in normalized
+        ) {
+            return runCatching {
+                val media = SocialFastExtractor.resolve(normalized, platform)
+                val ok = ResolveResult.Ok(media)
+                synchronized(cache) {
+                    cache[key] = Cached(System.currentTimeMillis(), ok)
+                }
+                Log.i(
+                    "LinkoraEngine",
+                    "fastResolve ${platform.name.lowercase()} took " +
+                        "${System.currentTimeMillis() - startedAt} ms",
+                )
+                ok
+            }.getOrNull()
+        }
+        return null
+    }
+
+    /**
      * [onUsable] fires as soon as a usable format list exists,
      * even if a richer list is still being hunted in the
      * background (the returned result then replaces it). This is
@@ -948,8 +1005,8 @@ object OnDevice {
             }
         }
 
-        // Hybrid fast path 2: Reddit / X / Instagram / Facebook pure-JVM OkHttp extractors
-        // (1-2 s, zero Python boot), falling back seamlessly to yt-dlp Nightly on failure.
+        // Hybrid fast path 2: Reddit / X / Instagram / Facebook / TikTok pure-JVM OkHttp
+        // extractors (1-3 s, zero Python boot), falling back seamlessly to yt-dlp Nightly on failure.
         val normalized = normalizeUrl(url)
         val fastPlatform = Platform.fromUrl(normalized)
         if (SocialFastExtractor.supports(fastPlatform) &&

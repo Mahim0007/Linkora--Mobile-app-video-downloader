@@ -118,7 +118,7 @@ fun InfoScreen(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "Save video & audio from YouTube, Instagram, Facebook, " +
-                            "X and Reddit — built to stay fast and small on " +
+                            "X, Reddit and TikTok — built to stay fast and small on " +
                             "low-end phones.",
                         color = c.secondaryInk, fontSize = 14.sp,
                     )
@@ -223,7 +223,7 @@ private fun privacySections(): List<Pair<String, String>> = listOf(
     "Downloads: on-device by default" to
         "With no server address set in Settings (the default), the " +
             "download engine runs on this phone. The platform behind " +
-            "your link (YouTube, Instagram, Facebook, X or Reddit) sees " +
+            "your link (YouTube, Instagram, Facebook, X, Reddit or TikTok) sees " +
             "the request and your IP address, exactly as it would if " +
             "you opened the link in a browser, and the file is saved " +
             "straight to this phone. No Linkora server is involved. " +
@@ -264,7 +264,7 @@ private fun privacySections(): List<Pair<String, String>> = listOf(
     "Children and age" to
         "Linkora does not add its own age gate, but the rules of the " +
             "platforms you download from (YouTube, Instagram, Facebook, X, " +
-            "Reddit) and the laws of your country still apply to you. " +
+            "Reddit, TikTok) and the laws of your country still apply to you. " +
             "Parents and guardians should supervise younger users.",
     "Changes and contact" to
         "If this policy changes in an important way, the updated version " +
@@ -287,7 +287,7 @@ private fun termsSections(): List<Pair<String, String>> = listOf(
             "or other rights in it. Do not re-upload, sell, or redistribute " +
             "other people's work without their permission.",
     "Platform rules still apply" to
-        "YouTube, Instagram, Facebook, X and Reddit each have their own " +
+        "YouTube, Instagram, Facebook, X, Reddit and TikTok each have their own " +
             "terms of service. Using Linkora does not change those rules, " +
             "and you are responsible for following them, including any age " +
             "restrictions on those platforms. Linkora has no app-level age " +
@@ -327,8 +327,8 @@ private fun termsSections(): List<Pair<String, String>> = listOf(
 
 private fun aboutSections(): List<Pair<String, String>> = listOf(
     "What Linkora does" to
-        "Paste or share a link from YouTube, Instagram, Facebook, X or " +
-            "Reddit, choose a video quality or MP3 audio, and save it to " +
+        "Paste or share a link from YouTube, Instagram, Facebook, X, " +
+            "Reddit or TikTok, choose a video quality or MP3 audio, and save it to " +
             "your phone for offline playback. Copy a link and open the app " +
             "and Linkora shows a preview automatically (you can turn this " +
             "off in Settings).",
@@ -353,7 +353,7 @@ private fun aboutSections(): List<Pair<String, String>> = listOf(
 
 private fun helpSections(): List<Pair<String, String>> = listOf(
     "How do I download something?" to
-        "Copy a link from YouTube, Instagram, Facebook, X or Reddit, then " +
+        "Copy a link from YouTube, Instagram, Facebook, X, Reddit or TikTok, then " +
             "open Linkora — a preview appears automatically. Or paste the " +
             "link on the Grab tab, or share it to Linkora from the other " +
             "app. Choose a quality (or MP3 for audio only) and tap " +

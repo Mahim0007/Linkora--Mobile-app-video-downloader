@@ -720,7 +720,7 @@ private fun EmptyLibrary(onPasteLink: () -> Unit) {
         Text("No saved media yet", color = c.ink, fontWeight = FontWeight.Bold, fontSize = 20.sp)
         Spacer(Modifier.height(8.dp))
         Text(
-            "Copy any link from YouTube, Instagram, Facebook, X, or Reddit " +
+            "Copy any link from YouTube, Instagram, Facebook, X, Reddit, or TikTok " +
                 "to save video or audio offline.",
             color = c.secondaryInk, fontSize = 14.sp, textAlign = TextAlign.Center,
         )

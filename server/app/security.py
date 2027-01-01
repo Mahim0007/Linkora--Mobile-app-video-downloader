@@ -188,6 +188,7 @@ ALLOWED_DOMAINS = {
     "instagram": ("instagram.com",),
     "x": ("x.com", "twitter.com"),
     "reddit": ("reddit.com", "redd.it"),
+    "tiktok": ("tiktok.com",),
 }
 _ALL_DOMAINS = tuple(d for domains in ALLOWED_DOMAINS.values() for d in domains)
 
@@ -209,7 +210,7 @@ def validate_url(raw_url: str) -> tuple[str, str]:
     """Validate a user-supplied URL. Returns (normalized_url, platform).
 
     Rejects non-http(s) schemes, embedded credentials, non-standard ports,
-    hosts outside the five-platform allowlist, and hostnames that resolve to
+    hosts outside the six-platform allowlist, and hostnames that resolve to
     private/loopback/link-local/reserved addresses (SSRF guard).
 
     Note: yt-dlp performs its own fetching and follows redirects, so a DNS
@@ -237,7 +238,7 @@ def validate_url(raw_url: str) -> tuple[str, str]:
     platform = platform_for_host(host)
     if platform is None:
         raise InvalidURL(
-            "Unsupported link. Paste a YouTube, Facebook, Instagram, X, or Reddit link."
+            "Unsupported link. Paste a YouTube, Facebook, Instagram, X, Reddit, or TikTok link."
         )
 
     _assert_public_host(host)

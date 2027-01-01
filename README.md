@@ -4,7 +4,7 @@
 
 ### Save video & audio from any link
 
-**YouTube · Instagram · Facebook · X · Reddit**
+**YouTube · Instagram · Facebook · X · Reddit · TikTok**
 
 Copy a link, open Linkora — thumbnail and title appear in about a second, resolutions and MP3 options right after.
 Downloads run **on-device** (bundled yt-dlp + FFmpeg engine, SnapTube-style) — no server needed.
@@ -35,6 +35,8 @@ No account needed. History and files stay on your phone.
 | 🗂️ **On-device history** | Every download saved on the phone — offline play, search, filters, share/rename/delete. Works in guest mode. |
 | 🎧 **Studio players** | Offline video player + audio player with waveform, speed control, repeat. Audio plays in the **background** (Media3 session: notification + lock-screen/headset play-pause-next-previous over your downloaded songs) |
 | ✂️ **Trim & ringtone cutter** | Cut any saved audio or video on-device: MP3 320k audio clip, stream-copied video clip, or an audio-only ringtone saved straight to the phone's **Ringtones** folder (waveform handles, ±1 s steps, 15/30/45 s presets) |
+| ✏️ **Rename before download** | After a link is fetched, edit the file name from the preview card's pencil button or straight inside the format sheet ("File name"); the saved file and History use it, including Bangla and other Unicode names |
+| 🎵 **TikTok (watermark-free)** | Paste a TikTok link or short share link — the watermark-free `playAddr` stream resolves in 1–3 s through the pure-OkHttp fast path, and downloads through the same parallel segmented downloader as YouTube |
 | ⚡ **Instant preview** | Paste a link → thumbnail + title in ~1 second while formats load in the background; repeat links resolve instantly from cache |
 | 🔎 **Search** | In-app **YouTube** search runs on-device — tap a result for the usual format sheet. Other platforms are link-paste only |
 | 📃 **Playlists** | Paste a playlist link → pick items with checkboxes (select all/none) → queue as best video (up to 1080p) or MP3 320. Resolved on-device, up to 50 items |
@@ -58,7 +60,7 @@ No account needed. History and files stay on your phone.
 ## 📱 Screens
 
 Splash · Onboarding · Home + clipboard card + YouTube search · Format & Quality sheet ·
-Playlist picker · Instagram / Facebook / X / Reddit extractors ·
+Playlist picker · Instagram / Facebook / X / Reddit / TikTok extractors ·
 Library & Downloads · Downloading + queue · Studio audio/video players ·
 Sign in / forgot password / Profile (user & guest) · Settings · Storage ·
 About/Privacy/Terms · Error / empty / loading states
@@ -71,7 +73,7 @@ Linkora uses a layered **Hybrid Extraction & Download Architecture** (Fast-Path 
 Android App (Kotlin + Jetpack Compose + Material 3)
  ├── 1. Hybrid Extraction Layer (Fast-Path + Fallback)
  │    ├── YouTube Fast-Path   → NewPipeExtractor + shared OkHttpClient (1–3 s, zero Python boot)
- │    ├── Social Fast-Path    → SocialFastExtractor (Reddit .json/DASH, X FxTwitter JSON, IG/FB og:video)
+ │    ├── Social Fast-Path    → SocialFastExtractor (Reddit .json/DASH, X FxTwitter JSON, IG/FB embed-first streaming probe, TikTok SSR JSON + watermark-free playAddr)
  │    └── Universal Fallback  → youtubedl-android (yt-dlp Nightly + bundled Python) for playlists,
  │                              age-gated/live/login-walled links, YouTube search, & error recovery
  │

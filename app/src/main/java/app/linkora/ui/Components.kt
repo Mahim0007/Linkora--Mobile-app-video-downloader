@@ -307,6 +307,7 @@ fun platformColor(p: Platform): Color = when (p) {
     Platform.FACEBOOK -> PlatformColors.Facebook
     Platform.X -> PlatformColors.X
     Platform.REDDIT -> PlatformColors.Reddit
+    Platform.TIKTOK -> PlatformColors.TikTok
     Platform.UNKNOWN -> Color.Gray
 }
 
@@ -448,6 +449,36 @@ fun PlatformGlyph(platform: Platform, size: Int = 20) {
                     size = Size(w * 0.28f, h * 0.22f),
                     style = Stroke(width = w * 0.06f, cap = StrokeCap.Round),
                 )
+            }
+            Platform.TIKTOK -> {
+                drawRoundRect(
+                    color = Color(0xFF010101),
+                    topLeft = Offset(w * 0.04f, h * 0.04f),
+                    size = Size(w * 0.92f, h * 0.92f),
+                    cornerRadius = CornerRadius(w * 0.24f, w * 0.24f),
+                )
+                // Stylised musical note: cyan + pink offset layers, white on top.
+                fun drawNote(dx: Float, dy: Float, color: Color) {
+                    drawRoundRect(
+                        color = color,
+                        topLeft = Offset(w * (0.56f + dx), h * (0.18f + dy)),
+                        size = Size(w * 0.11f, h * 0.52f),
+                        cornerRadius = CornerRadius(w * 0.055f, w * 0.055f),
+                    )
+                    drawCircle(
+                        color = color, radius = w * 0.155f,
+                        center = Offset(w * (0.42f + dx), h * (0.70f + dy)),
+                    )
+                    drawRoundRect(
+                        color = color,
+                        topLeft = Offset(w * (0.56f + dx), h * (0.18f + dy)),
+                        size = Size(w * 0.22f, h * 0.11f),
+                        cornerRadius = CornerRadius(w * 0.055f, w * 0.055f),
+                    )
+                }
+                drawNote(-0.055f, -0.03f, Color(0xFF25F4EE))
+                drawNote(0.045f, 0.03f, Color(0xFFFE2C55))
+                drawNote(0f, 0f, Color.White)
             }
             Platform.UNKNOWN -> {
                 drawCircle(Color.Gray, radius = w * 0.42f, center = Offset(w * 0.5f, h * 0.5f))

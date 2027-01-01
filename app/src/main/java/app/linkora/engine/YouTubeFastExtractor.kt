@@ -787,8 +787,9 @@ object YouTubeFastExtractor {
         expectedBytes: Long,
         destFile: File,
         isCancelled: () -> Boolean,
+        headers: Map<String, String> = emptyMap(),
         onProgress: (Float) -> Unit,
-    ) = downloadStreamChunked(itemId, streamUrl, expectedBytes, destFile, isCancelled, onProgress)
+    ) = downloadStreamChunked(itemId, streamUrl, expectedBytes, destFile, isCancelled, headers, onProgress)
 
     /**
      * Pure segment planner (JVM unit-testable): partitions `[startOffset, totalBytes)`
@@ -822,6 +823,7 @@ object YouTubeFastExtractor {
         expectedBytes: Long,
         destFile: File,
         isCancelled: () -> Boolean,
+        headers: Map<String, String> = emptyMap(),
         onProgress: (Float) -> Unit,
     ) {
         if (destFile.isFile && destFile.length() > 0L &&
@@ -848,6 +850,7 @@ object YouTubeFastExtractor {
         val probeReq = Request.Builder()
             .url(streamUrl)
             .header("User-Agent", NewPipeDownloader.DEFAULT_USER_AGENT)
+            .apply { headers.forEach { (key, value) -> header(key, value) } }
             .header("Range", "bytes=0-$probeEnd")
             .build()
         val probeCall = client.newCall(probeReq)
@@ -926,6 +929,7 @@ object YouTubeFastExtractor {
                         val segReq = Request.Builder()
                             .url(streamUrl)
                             .header("User-Agent", NewPipeDownloader.DEFAULT_USER_AGENT)
+                            .apply { headers.forEach { (key, value) -> header(key, value) } }
                             .header("Range", "bytes=${segment.first}-${segment.last}")
                             .build()
                         val segCall = client.newCall(segReq)
@@ -990,6 +994,7 @@ object YouTubeFastExtractor {
                                 val req = Request.Builder()
                                     .url(streamUrl)
                                     .header("User-Agent", NewPipeDownloader.DEFAULT_USER_AGENT)
+                                    .apply { headers.forEach { (key, value) -> header(key, value) } }
                                     .header("Range", "bytes=${segment.first}-${segment.last}")
                                     .build()
                                 val call = client.newCall(req)

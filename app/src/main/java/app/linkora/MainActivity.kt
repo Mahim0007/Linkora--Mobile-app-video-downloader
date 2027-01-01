@@ -1006,8 +1006,8 @@ private fun SplashScreen() {
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.padding(horizontal = 24.dp),
             ) {
-                listOf(Platform.YOUTUBE, Platform.INSTAGRAM, Platform.FACEBOOK,
-                    Platform.X, Platform.REDDIT).forEach { platform ->
+                        listOf(Platform.YOUTUBE, Platform.INSTAGRAM, Platform.FACEBOOK,
+                            Platform.X, Platform.REDDIT, Platform.TIKTOK).forEach { platform ->
                     Row(
                         Modifier.clip(RoundedCornerShape(9.dp))
                             .background(c.surface)

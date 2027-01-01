@@ -2,7 +2,7 @@ package app.linkora.data
 
 enum class Platform(val label: String) {
     YOUTUBE("YouTube"), INSTAGRAM("Instagram"), FACEBOOK("Facebook"),
-    X("X"), REDDIT("Reddit"), UNKNOWN("Link");
+    X("X"), REDDIT("Reddit"), TIKTOK("TikTok"), UNKNOWN("Link");
 
     companion object {
         fun fromUrl(url: String): Platform {
@@ -17,10 +17,13 @@ enum class Platform(val label: String) {
                 "twitter.com" in u || "x.com" in u -> X
                 // redd.it short links and v.redd.it DASH media links.
                 "reddit.com" in u || "redd.it" in u -> REDDIT
+                // www/m/vt/vm.tiktok.com and the /t/ short links all
+                // live under tiktok.com (short links are expanded via redirect).
+                "tiktok.com" in u -> TIKTOK
                 else -> UNKNOWN
             }
         }
-        val supported = listOf(YOUTUBE, INSTAGRAM, FACEBOOK, X, REDDIT)
+        val supported = listOf(YOUTUBE, INSTAGRAM, FACEBOOK, X, REDDIT, TIKTOK)
     }
 }
 

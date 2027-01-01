@@ -486,6 +486,7 @@ main,
 .platform-chip:nth-child(3) { animation-delay: 300ms; }
 .platform-chip:nth-child(4) { animation-delay: 350ms; }
 .platform-chip:nth-child(5) { animation-delay: 400ms; }
+.platform-chip:nth-child(6) { animation-delay: 450ms; }
 
 .platform-chip:hover {
   transform: translateY(-2px);
@@ -503,6 +504,7 @@ main,
 .chip-fb svg { color: var(--brand-fb); }
 .chip-x svg { color: var(--brand-x); }
 .chip-rd svg { color: var(--brand-rd); }
+.chip-tt svg { color: #fe2c55; }
 
 /* Hero Stage (Real App Screen) */
 .hero-stage {

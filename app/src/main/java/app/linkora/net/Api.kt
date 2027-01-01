@@ -203,11 +203,22 @@ class Api(private val context: android.content.Context, private val prefs: Prefs
         if (platform == Platform.UNKNOWN) {
             return@withContext ResolveResult.Error(
                 ResolveResult.Kind.INVALID,
-                "Paste a valid YouTube, Instagram, Facebook, X, or Reddit video link."
+                "Paste a valid YouTube, Instagram, Facebook, X, Reddit, or TikTok video link."
             )
         }
         if (base().isEmpty()) {
             return@withContext app.linkora.engine.OnDevice.resolve(context, url, onUsable)
+        }
+        // Fast on-device probe first even when a server is configured:
+        // the pure-OkHttp extractors resolve social links in 1-3 s and keep
+        // a warm plan for the fast downloader. The server (then yt-dlp)
+        // stays as the fallback when the probe misses (login wall,
+        // playlist, private post).
+        app.linkora.engine.OnDevice.fastResolve(context, url)?.let { fast ->
+            if (fast is ResolveResult.Ok) {
+                onUsable?.invoke(fast)
+                return@withContext fast
+            }
         }
         try {
             val bodyText = JSONObject().put("url", url).toString()
