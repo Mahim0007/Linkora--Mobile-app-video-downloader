@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -122,6 +123,7 @@ fun LibraryScreen(
     onShare: (DownloadItem) -> Unit,
     onPasteLink: () -> Unit,
     onToggleFavorite: (DownloadItem) -> Unit = {},
+    onTrim: (DownloadItem) -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
     var query by remember { mutableStateOf("") }
@@ -610,6 +612,7 @@ fun LibraryScreen(
                 else scheduleDeleteWithUndo(item, false)
             },
             onToggleFavorite = { optionsFor = null; onToggleFavorite(item) },
+            onTrim = { optionsFor = null; onTrim(item) },
         )
     }
     downloadingFor?.let { item ->
@@ -1062,6 +1065,7 @@ fun FileOptionsSheet(
     onRename: (String) -> Unit,
     onDelete: (Boolean) -> Unit,
     onToggleFavorite: () -> Unit = {},
+    onTrim: () -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
     val context = LocalContext.current
@@ -1148,6 +1152,10 @@ fun FileOptionsSheet(
             }
             OptionRow(Icons.Filled.Info, "File details",
                 "Format, size, saved date and source") { showDetails = true }
+            if (item.state == DownloadState.DONE) {
+                OptionRow(Icons.Filled.ContentCut, "Trim / ringtone",
+                    "Cut a clip or save a ringtone from this file") { onTrim() }
+            }
             OptionRow(Icons.Filled.Edit, "Rename file", "Edit title stored on device") {
                 showRename = true
             }

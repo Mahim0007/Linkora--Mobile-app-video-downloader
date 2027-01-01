@@ -103,6 +103,111 @@ object PublicDownloads {
         }
     }
 
+    /** System Ringtones folder. A file inserted here appears in the
+     *  phone's ringtone picker; no special permission is required. */
+    val RINGTONE_RELATIVE_PATH = Environment.DIRECTORY_RINGTONES + "/"
+
+    /**
+     * Copy an MP3 into the system Ringtones folder so the user can pick it
+     * in Settings -> Sound (MediaStore `IS_RINGTONE` on Android 10+).
+     * Returns the stored location or null when the folder is not writable
+     * (e.g. Android 9 without storage permission); the caller then falls
+     * back to a normal saved file.
+     */
+    fun publishRingtone(
+        context: Context,
+        src: File,
+        displayName: String,
+    ): String? {
+        if (!src.exists() || src.length() <= 0L) return null
+        val name = if (displayName.endsWith(".mp3", ignoreCase = true)) {
+            displayName
+        } else {
+            "$displayName.mp3"
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            publishRingtoneViaMediaStore(context, src, name)
+        } else {
+            publishRingtoneLegacy(context, src, name)
+        }
+    }
+
+    private fun publishRingtoneViaMediaStore(
+        context: Context,
+        src: File,
+        displayName: String,
+    ): String? {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "audio/mpeg")
+            put(MediaStore.MediaColumns.TITLE, displayName.substringBeforeLast('.'))
+            put(MediaStore.MediaColumns.RELATIVE_PATH, RINGTONE_RELATIVE_PATH)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+            put(MediaStore.Audio.AudioColumns.IS_RINGTONE, 1)
+            put(MediaStore.Audio.AudioColumns.IS_ALARM, 0)
+            put(MediaStore.Audio.AudioColumns.IS_NOTIFICATION, 0)
+            put(MediaStore.Audio.AudioColumns.IS_MUSIC, 0)
+        }
+        val uri = runCatching {
+            resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+        }.getOrNull() ?: return null
+        return try {
+            val out = resolver.openOutputStream(uri)
+                ?: throw IllegalStateException("No output stream for $uri")
+            out.use { o ->
+                src.inputStream().use { it.copyTo(o, bufferSize = 1024 * 1024) }
+            }
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            uri.toString()
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun publishRingtoneLegacy(
+        context: Context,
+        src: File,
+        displayName: String,
+    ): String? {
+        val granted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) return null
+        val dir = File(
+            Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_RINGTONES,
+            ),
+            "Linkora",
+        )
+        if (!dir.exists() && !dir.mkdirs()) return null
+        var dest = File(dir, displayName)
+        var n = 1
+        while (dest.exists()) {
+            val base = displayName.substringBeforeLast('.')
+            dest = File(dir, "$base (${n++}).mp3")
+        }
+        return runCatching {
+            src.inputStream().use { input ->
+                FileOutputStream(dest).use {
+                    input.copyTo(it, bufferSize = 1024 * 1024)
+                }
+            }
+            MediaScannerConnection.scanFile(
+                context, arrayOf(dest.absolutePath),
+                arrayOf("audio/mpeg"), null,
+            )
+            dest.absolutePath
+        }.getOrElse {
+            runCatching { dest.delete() }
+            null
+        }
+    }
+
     private fun publishViaMediaStore(
         context: Context,
         src: File,
