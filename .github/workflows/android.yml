@@ -15,7 +15,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Build APKs
+      - name: Build APKs (64-bit arm64-v8a + 32-bit armeabi-v7a)
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
@@ -25,7 +25,12 @@ jobs:
           export KEYSTORE_PATH=/tmp/linkora-release.jks
           curl -fsSL -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v8.7.0/gradle/wrapper/gradle-wrapper.jar
           bash gradlew :app:assembleDebug :app:assembleRelease --no-daemon 2>&1 | tee build.log
-          exit ${PIPESTATUS[0]}
+          test ${PIPESTATUS[0]} -eq 0
+          cp app/build/outputs/apk/release/app-release.apk /tmp/app-release.apk
+          bash gradlew :app:assembleRelease -PtestAbi=armeabi-v7a --no-daemon 2>&1 | tee -a build.log
+          test ${PIPESTATUS[0]} -eq 0
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/app-armeabi-v7a-release.apk
+          cp /tmp/app-release.apk app/build/outputs/apk/release/app-release.apk
       - name: Upload APKs and log
         if: always()
         uses: actions/upload-artifact@v4
