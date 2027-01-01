@@ -53,6 +53,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
@@ -67,6 +68,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -75,6 +77,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -354,6 +357,16 @@ fun HomeScreen(
     var sheetFor by remember { mutableStateOf<ResolvedMedia?>(null) }
     var playlistSheet by remember { mutableStateOf<PlaylistInfo?>(null) }
     var optionsFor by remember { mutableStateOf<DownloadItem?>(null) }
+    // User-edited file name (title) for the fetched link. null = keep the
+    // resolver's title. Reset when a different link lands.
+    var customTitle by remember { mutableStateOf<String?>(null) }
+    var editingName by remember { mutableStateOf(false) }
+    val readyUrl = (state as? HomeState.Ready)?.media?.url
+    LaunchedEffect(readyUrl) { customTitle = null }
+    fun edited(media: ResolvedMedia): ResolvedMedia {
+        val name = customTitle?.trim()
+        return if (name.isNullOrEmpty()) media else media.copy(title = name.take(120))
+    }
     var searchQuery by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<SearchItem>?>(null) }
@@ -545,7 +558,7 @@ fun HomeScreen(
                 Spacer(Modifier.width(10.dp))
                 Box(Modifier.weight(1f)) {
                     if (linkText.isEmpty()) {
-                        Text("Paste YouTube, Instagram, Facebook, X or Reddit link",
+                        Text("Paste YouTube, Instagram, Facebook, X, Reddit or TikTok link",
                             color = c.mutedInk, fontSize = 14.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                     }
@@ -672,26 +685,29 @@ fun HomeScreen(
             is HomeState.Ready -> item {
                 // Clipboard-detected links land here too, so the
                 // clipboard preview card animates in the same way.
+                val editedMedia = edited(s.media)
                 PreviewCardEntrance("ready-" + s.media.url) {
-                if (s.media.platform == Platform.YOUTUBE ||
-                    s.media.platform == Platform.UNKNOWN
+                if (editedMedia.platform == Platform.YOUTUBE ||
+                    editedMedia.platform == Platform.UNKNOWN
                 ) {
                     MediaCard(
-                        media = s.media, fromClipboard = s.fromClipboard,
+                        media = editedMedia, fromClipboard = s.fromClipboard,
                         defaultQuality = defaultQuality,
                         defaultAudio = defaultAudio,
                         onClose = onClear,
-                        onQuickDownload = { format -> onDownload(s.media, format) },
-                        onMoreFormats = { sheetFor = s.media },
+                        onEditName = { editingName = true },
+                        onQuickDownload = { format -> onDownload(editedMedia, format) },
+                        onMoreFormats = { sheetFor = editedMedia },
                     )
                 } else {
                     ExtractorCard(
-                        media = s.media, fromClipboard = s.fromClipboard,
+                        media = editedMedia, fromClipboard = s.fromClipboard,
                         defaultQuality = defaultQuality,
                         defaultAudio = defaultAudio,
                         onClose = onClear,
-                        onDownload = { format -> onDownload(s.media, format) },
-                        onMoreFormats = { sheetFor = s.media },
+                        onEditName = { editingName = true },
+                        onDownload = { format -> onDownload(editedMedia, format) },
+                        onMoreFormats = { sheetFor = editedMedia },
                     )
                 }
                 }
@@ -836,21 +852,24 @@ fun HomeScreen(
             onTrim = { optionsFor = null; onTrimItem(item) },
         )
     }
-    sheetFor?.let { media ->
+    sheetFor?.let { rawMedia ->
+        val media = edited(rawMedia)
         FormatSheet(
             media = media,
             defaultQuality = defaultQuality,
             defaultAudio = defaultAudio,
             onDismiss = { sheetFor = null },
+            onTitleChange = { customTitle = it },
             onDownload = { format, saveToGallery ->
                 sheetFor = null
+                val chosen = edited(rawMedia)
                 if (saveToGallery) {
                     queueGalleryExport(
-                        context, media, format,
+                        context, chosen, format,
                         baselineMaxId = recent.maxOfOrNull { it.id } ?: 0L,
                     )
                 }
-                onDownload(media, format)
+                onDownload(chosen, format)
             },
         )
     }
@@ -861,6 +880,63 @@ fun HomeScreen(
             onQueue = { entries, kind ->
                 playlistSheet = null
                 onQueuePlaylist(playlist, entries, kind)
+            },
+        )
+    }
+    if (editingName) {
+        val ready = state as? HomeState.Ready
+        val currentTitle = ready?.let { edited(it.media).title }.orEmpty()
+        var draft by remember(currentTitle) { mutableStateOf(currentTitle) }
+        AlertDialog(
+            onDismissRequest = { editingName = false },
+            containerColor = c.surface,
+            title = {
+                Text("File name", color = c.ink, fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp)
+            },
+            text = {
+                Column {
+                    Text("Used for the saved file and in History.",
+                        color = c.secondaryInk, fontSize = 13.sp)
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .background(c.raised).border(1.dp, c.border,
+                                RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        if (draft.isEmpty()) {
+                            Text("Video name", color = c.mutedInk, fontSize = 14.5.sp)
+                        }
+                        BasicTextField(
+                            value = draft,
+                            onValueChange = { draft = it.replace("\n", " ").take(120) },
+                            singleLine = true,
+                            textStyle = TextStyle(color = c.ink, fontSize = 14.5.sp),
+                            cursorBrush = SolidColor(c.accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = {
+                                customTitle = draft.trim().takeIf { it.isNotEmpty() }
+                                editingName = false
+                            }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    customTitle = draft.trim().takeIf { it.isNotEmpty() }
+                    editingName = false
+                }) {
+                    Text("Save", color = c.accent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingName = false }) {
+                    Text("Cancel", color = c.secondaryInk,
+                        fontWeight = FontWeight.Bold)
+                }
             },
         )
     }
@@ -923,6 +999,7 @@ private fun MediaCard(
     defaultQuality: String = "1080p MP4",
     defaultAudio: String = "MP3 320k",
     onClose: () -> Unit,
+    onEditName: () -> Unit = {},
     onQuickDownload: (FormatOption) -> Unit,
     onMoreFormats: () -> Unit,
 ) {
@@ -983,8 +1060,20 @@ private fun MediaCard(
             }
         }
         Spacer(Modifier.height(14.dp))
-        Text(media.title, color = c.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold,
-            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(media.title, color = c.ink, fontSize = 19.sp,
+                fontWeight = FontWeight.Bold, maxLines = 2,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier.size(34.dp).clip(RoundedCornerShape(10.dp))
+                    .background(c.raised).clickable { onEditName() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.Edit, "Edit file name", tint = c.secondaryInk,
+                    modifier = Modifier.size(17.dp))
+            }
+        }
         Spacer(Modifier.height(4.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(media.author, color = c.secondaryInk, fontSize = 13.5.sp)
@@ -1075,6 +1164,7 @@ private fun ExtractorCard(
     defaultQuality: String = "1080p MP4",
     defaultAudio: String = "MP3 320k",
     onClose: () -> Unit,
+    onEditName: () -> Unit = {},
     onDownload: (FormatOption) -> Unit,
     onMoreFormats: () -> Unit,
 ) {
@@ -1093,6 +1183,7 @@ private fun ExtractorCard(
         Platform.FACEBOOK -> "Save Facebook video"
         Platform.X -> "Save X video"
         Platform.REDDIT -> "Save Reddit video + audio"
+        Platform.TIKTOK -> "Save TikTok video"
         else -> "Save video"
     }
     val saveSubtitle = listOfNotNull(
@@ -1102,6 +1193,7 @@ private fun ExtractorCard(
             Platform.FACEBOOK -> "HD"
             Platform.X -> fpsOf(video)
             Platform.REDDIT -> "Merged"
+            Platform.TIKTOK -> "No watermark"
             else -> null
         },
         size,
@@ -1118,12 +1210,18 @@ private fun ExtractorCard(
             media.author.takeIf { it.isNotBlank() }?.let { "Posted by $it" },
             "DASH video + audio auto-merged",
         ).filterNotNull().joinToString(" \u00b7 ")
+        Platform.TIKTOK -> listOf(
+            media.author.takeIf { it.isNotBlank() }?.let { "Posted by $it" },
+            "Watermark-free stream",
+            formatDuration(media.durationSec),
+        ).filter { it.isNotBlank() }.joinToString(" \u00b7 ")
         else -> ""
     }
     val thumbChip = when (media.platform) {
         Platform.FACEBOOK -> "HD Watch"
         Platform.X -> fpsOf(video)
         Platform.REDDIT -> "Audio merged"
+        Platform.TIKTOK -> "No watermark"
         else -> null
     }
 
@@ -1189,17 +1287,30 @@ private fun ExtractorCard(
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text(media.title, color = c.ink, fontSize = 17.sp,
-            fontWeight = FontWeight.Bold, maxLines = 3,
-            overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(media.title, color = c.ink, fontSize = 17.sp,
+                fontWeight = FontWeight.Bold, maxLines = 3,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier.size(34.dp).clip(RoundedCornerShape(10.dp))
+                    .background(c.raised).clickable { onEditName() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.Edit, "Edit file name", tint = c.secondaryInk,
+                    modifier = Modifier.size(17.dp))
+            }
+        }
         if (subline.isNotBlank()) {
             Spacer(Modifier.height(4.dp))
             Text(subline, color = c.secondaryInk, fontSize = 13.sp)
         }
-        if (media.platform == Platform.INSTAGRAM) {
+        if (media.platform == Platform.INSTAGRAM || media.platform == Platform.TIKTOK) {
             Spacer(Modifier.height(18.dp))
-            Text("Save Reel or extract audio", color = c.ink, fontSize = 16.sp,
-                fontWeight = FontWeight.Bold)
+            Text(
+                if (media.platform == Platform.TIKTOK) "Save TikTok or extract audio"
+                else "Save Reel or extract audio",
+                color = c.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(14.dp))
         Row(
@@ -1285,6 +1396,9 @@ fun FormatSheet(
     media: ResolvedMedia,
     defaultQuality: String = "1080p MP4",
     defaultAudio: String = "MP3 320k",
+    /** Optional: when set, the sheet shows an editable file name field
+     *  ("Save as") that updates the title used for the saved file. */
+    onTitleChange: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
     /** Second argument: the "Save directly to Photos" toggle. */
     onDownload: (FormatOption, Boolean) -> Unit,
@@ -1458,6 +1572,33 @@ fun FormatSheet(
             }
         }
         }
+            if (onTitleChange != null) {
+                Spacer(Modifier.height(12.dp))
+                Text("FILE NAME", color = c.mutedInk, fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        .background(c.raised)
+                        .border(1.dp, c.border, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Edit, null, tint = c.mutedInk,
+                        modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    BasicTextField(
+                        value = media.title,
+                        onValueChange = {
+                            onTitleChange(it.replace("\n", " ").take(120))
+                        },
+                        singleLine = true,
+                        textStyle = TextStyle(color = c.ink, fontSize = 14.sp),
+                        cursorBrush = SolidColor(c.accent),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
             Spacer(Modifier.height(14.dp))
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.raised)
@@ -1588,7 +1729,7 @@ private fun ErrorCard(
     val (title, body, action) = when (kind) {
         ResolveResult.Kind.INVALID -> Triple(
             "Invalid or unsupported link",
-            "Paste a valid YouTube, Instagram, Facebook, X, or Reddit video link.",
+            "Paste a valid YouTube, Instagram, Facebook, X, Reddit, or TikTok video link.",
             "Paste again")
         ResolveResult.Kind.PRIVATE -> Triple(
             "Private or restricted video",

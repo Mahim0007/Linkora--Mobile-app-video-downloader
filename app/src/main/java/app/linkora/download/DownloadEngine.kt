@@ -311,7 +311,11 @@ class DownloadEngine(
     }
 
     private fun safeName(item: DownloadItem): String {
-        val clean = item.title.replace(Regex("[^A-Za-z0-9 _-]"), "").trim()
+        // Keep letters/digits from any script (Bangla, etc.) so an edited
+        // or non-English file name survives; only filesystem-illegal
+        // characters are replaced. Dots are stripped because callers split
+        // the extension with substringBeforeLast('.').
+        val clean = item.title.replace(Regex("""[^\p{L}\p{N} _-]"""), " ").trim()
             .replace(Regex("\\s+"), " ").take(60).ifEmpty { "Linkora-${item.id}" }
         return "$clean.${item.ext}"
     }

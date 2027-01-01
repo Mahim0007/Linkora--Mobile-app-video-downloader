@@ -27,10 +27,20 @@ class ModelsTest {
         assertEquals(Platform.X, Platform.fromUrl("https://twitter.com/user/status/1"))
         assertEquals(Platform.REDDIT, Platform.fromUrl("https://www.reddit.com/r/videos/1"))
         assertEquals(Platform.REDDIT, Platform.fromUrl("https://redd.it/x"))
+        assertEquals(Platform.TIKTOK, Platform.fromUrl("https://www.tiktok.com/@user/video/7679483952507276558"))
+        assertEquals(Platform.TIKTOK, Platform.fromUrl("https://vt.tiktok.com/ZSabc123/"))
+        assertEquals(Platform.TIKTOK, Platform.fromUrl("https://vm.tiktok.com/ZMabc123/"))
+        assertEquals(Platform.TIKTOK, Platform.fromUrl("https://m.tiktok.com/v/7679483952507276558.html"))
         assertEquals(Platform.UNKNOWN, Platform.fromUrl("https://example.com/video"))
         assertEquals(Platform.UNKNOWN, Platform.fromUrl(""))
         // Case-insensitive
         assertEquals(Platform.YOUTUBE, Platform.fromUrl("HTTPS://WWW.YOUTUBE.COM/watch?v=x"))
+    }
+
+    @Test
+    fun supportedPlatformsIncludeTikTok() {
+        assertEquals(6, Platform.supported.size)
+        assert(Platform.TIKTOK in Platform.supported)
     }
 
     @Test

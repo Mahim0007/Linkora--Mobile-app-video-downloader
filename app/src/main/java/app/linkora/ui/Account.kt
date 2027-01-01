@@ -622,7 +622,7 @@ fun ProfileScreen(
                             (if (storageBytes > 0) formatBytes(storageBytes)
                              else "0 MB") + " saved locally") { onOpenStorage() }
                     MenuRow(Icons.Filled.Language, "Supported platforms",
-                        "YouTube, Instagram, Facebook, X, Reddit") {
+                        "YouTube, Instagram, Facebook, X, Reddit, TikTok") {
                         onOpenInfo(InfoPage.ABOUT)
                     }
                 }

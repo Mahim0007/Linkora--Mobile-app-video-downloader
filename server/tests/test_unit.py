@@ -67,6 +67,8 @@ def public_dns(monkeypatch):
     ("https://twitter.com/user/status/1", "x"),
     ("https://www.reddit.com/r/videos/comments/1", "reddit"),
     ("https://redd.it/abc", "reddit"),
+    ("https://www.tiktok.com/@user/video/7679483952507276558", "tiktok"),
+    ("https://vt.tiktok.com/ZSabc123/", "tiktok"),
     ("http://www.youtube.com/watch?v=abc", "youtube"),
     ("https://www.youtube.com:443/watch?v=abc", "youtube"),
 ])
@@ -129,6 +131,8 @@ def test_validate_url_rejects_unresolvable_host(monkeypatch):
     ("instagram.com", "instagram"),
     ("x.com", "x"),
     ("old.reddit.com", "reddit"),
+    ("tiktok.com", "tiktok"),
+    ("vm.tiktok.com", "tiktok"),
     ("youtube.com.", "youtube"),          # trailing dot
     ("WWW.YouTube.COM", "youtube"),       # case-insensitive
     ("evil-youtube.com", None),
