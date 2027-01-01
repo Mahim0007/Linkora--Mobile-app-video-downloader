@@ -1070,25 +1070,27 @@ object OnDevice {
                 // first, enrich after. Background queue resolve
                 // (no UI waiting): default first, one rich
                 // extraction and done, as before.
+                // Generous timeouts so slower 32-bit CPUs (e.g. Exynos 850)
+                // finish Python boot + extraction instead of getting killed early.
                 if (onUsable != null) listOf(
-                    Triple("android_vr", false, 8_000L),
-                    Triple(null, false, 15_000L),
-                    Triple("tv", false, 8_000L),
+                    Triple("android_vr", false, 14_000L),
+                    Triple(null, false, 22_000L),
+                    Triple("tv", false, 14_000L),
                 ) else listOf(
-                    Triple(null, false, 15_000L),
-                    Triple("android_vr", false, 8_000L),
-                    Triple("tv", false, 8_000L),
+                    Triple(null, false, 22_000L),
+                    Triple("android_vr", false, 14_000L),
+                    Triple("tv", false, 14_000L),
                 )
             } else if (playlistLike) {
                 listOf(
-                    Triple(null, false, 12_000L),
-                    Triple(null, false, 12_000L),
+                    Triple(null, false, 22_000L),
+                    Triple(null, false, 20_000L),
                 )
             } else {
                 listOf(
-                    Triple(null, false, 10_000L),
-                    Triple(null, false, 10_000L),
-                    Triple(null, true, 8_000L),
+                    Triple(null, false, 25_000L),
+                    Triple(null, false, 20_000L),
+                    Triple(null, true, 15_000L),
                 )
             }
         var json: JSONObject? = null

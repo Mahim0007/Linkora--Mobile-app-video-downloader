@@ -410,20 +410,36 @@ object SocialFastExtractor {
         return buildPlan(normalizedUrl, Platform.X, title, author, duration, thumb, tracks)
     }
 
-    // ---- Instagram / Facebook (lightweight og:video probe; yt-dlp handles login/complex pages) ----
+    // ---- Instagram / Facebook (fast HTML/JSON probe; yt-dlp handles login/complex pages) ----
 
     private fun resolveMetaOgVideo(normalizedUrl: String, platform: Platform): SocialPlan {
         val client = NewPipeDownloader.httpClient()
         val req = Request.Builder()
             .url(normalizedUrl)
             .header("User-Agent", NewPipeDownloader.DEFAULT_USER_AGENT)
-            .header("Accept", "text/html,application/xhtml+xml")
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Sec-Fetch-Dest", "document")
+            .header("Sec-Fetch-Mode", "navigate")
+            .header("Sec-Fetch-Site", "none")
             .build()
         val html = client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IOException("${platform.label} HTTP ${resp.code}")
-            resp.body?.string().orEmpty().take(512_000)
+            resp.body?.string().orEmpty().take(1_200_000)
         }
         return parseOgVideoHtml(normalizedUrl, platform, html)
+    }
+
+    private fun unescapeJsonUrl(raw: String): String {
+        val unescaped = raw
+            .replace("\\/", "/")
+            .replace("&amp;", "&")
+            .replace("&#x2F;", "/")
+            .replace("&#39;", "'")
+            .replace("&quot;", "\"")
+        return Regex("""\\u([0-9a-fA-F]{4})""").replace(unescaped) { m ->
+            m.groupValues[1].toInt(16).toChar().toString()
+        }
     }
 
     internal fun parseOgVideoHtml(
@@ -441,28 +457,58 @@ object SocialFastExtractor {
                 RegexOption.IGNORE_CASE,
             )
             val raw = (regex.find(html) ?: alt.find(html))?.groupValues?.getOrNull(1) ?: return null
-            return raw.replace("&amp;", "&").replace("&#x2F;", "/").replace("&#39;", "'").replace("&quot;", "\"")
+            return unescapeJsonUrl(raw)
         }
 
-        val videoUrl = meta("og:video:secure_url") ?: meta("og:video")
-            ?: throw IOException("No og:video tag on ${platform.label} page")
-        if (!videoUrl.startsWith("http") || !videoUrl.contains(".mp4", ignoreCase = true)) {
-            throw IOException("${platform.label} og:video is not a direct MP4")
+        fun jsonStringField(vararg keys: String): String? {
+            for (k in keys) {
+                val m = Regex(""""$k"\s*:\s*"(https?:[^"\\]*(?:\\.[^"\\]*)*)"""").find(html)
+                val url = m?.groupValues?.getOrNull(1)?.let { unescapeJsonUrl(it) }
+                if (!url.isNullOrBlank() && url.startsWith("http")) return url
+            }
+            return null
         }
+
         val title = meta("og:title")?.take(100)?.ifBlank { null } ?: "${platform.label} video"
         val thumb = meta("og:image")?.takeIf { it.startsWith("http") }
-        val h = meta("og:video:height")?.toIntOrNull() ?: 0
-        val w = meta("og:video:width")?.toIntOrNull() ?: 0
-        val eff = if (h > 0 && w > 0) minOf(h, w) else h
-        val track = SocialVideoTrack(
-            formatId = if (eff > 0) "${platform.name.lowercase()}-${eff}p" else "best",
-            url = videoUrl,
-            height = eff,
-            width = w,
-            bitrateBps = 0L,
-            contentLength = 0L,
-        )
-        return buildPlan(normalizedUrl, platform, title, platform.label, 0L, thumb, listOf(track))
+        val tracks = mutableListOf<SocialVideoTrack>()
+
+        if (platform == Platform.FACEBOOK) {
+            val hdUrl = jsonStringField("browser_native_hd_url", "playable_url_quality_hd", "hd_src_no_ratelimit", "hd_src")
+            val sdUrl = jsonStringField("browser_native_sd_url", "playable_url", "sd_src_no_ratelimit", "sd_src")
+            if (hdUrl != null) {
+                tracks += SocialVideoTrack("fb-720p", hdUrl, height = 720, width = 1280, bitrateBps = 2_500_000L, contentLength = 0L)
+            }
+            if (sdUrl != null && sdUrl != hdUrl) {
+                tracks += SocialVideoTrack("fb-480p", sdUrl, height = 480, width = 854, bitrateBps = 1_000_000L, contentLength = 0L)
+            }
+        } else if (platform == Platform.INSTAGRAM) {
+            val igUrl = jsonStringField("video_url")
+            if (igUrl != null && igUrl.contains(".mp4", ignoreCase = true)) {
+                tracks += SocialVideoTrack("ig-best", igUrl, height = 720, width = 0, bitrateBps = 0L, contentLength = 0L)
+            }
+        }
+
+        if (tracks.isEmpty()) {
+            val videoUrl = meta("og:video:secure_url") ?: meta("og:video")
+                ?: throw IOException("No direct video URL on ${platform.label} page")
+            if (!videoUrl.startsWith("http") || !videoUrl.contains(".mp4", ignoreCase = true)) {
+                throw IOException("${platform.label} og:video is not a direct MP4")
+            }
+            val h = meta("og:video:height")?.toIntOrNull() ?: 0
+            val w = meta("og:video:width")?.toIntOrNull() ?: 0
+            val eff = if (h > 0 && w > 0) minOf(h, w) else h
+            tracks += SocialVideoTrack(
+                formatId = if (eff > 0) "${platform.name.lowercase()}-${eff}p" else "best",
+                url = videoUrl,
+                height = eff,
+                width = w,
+                bitrateBps = 0L,
+                contentLength = 0L,
+            )
+        }
+
+        return buildPlan(normalizedUrl, platform, title, platform.label, 0L, thumb, tracks)
     }
 
     private fun buildPlan(
