@@ -20,6 +20,15 @@ android {
         // default = arm64-v8a (64-bit), -PtestAbi=armeabi-v7a (32-bit), -PtestAbi=x86_64 (emulator CI).
         val targetAbi = (findProperty("testAbi") as String?) ?: "arm64-v8a"
         buildConfigField("boolean", "IS_ARM32_BUILD", (targetAbi == "armeabi-v7a").toString())
+        // CI / emulator test builds must never show the in-app update popup
+        // (the popup blocks monkey/UI smoke tests and tapping Update in that
+        // phase fails while release assets are still uploading). x86_64 is
+        // emulator-only and never published; -PciTest=true marks any other
+        // explicit test build. Published APKs (arm64-v8a / armeabi-v7a) keep
+        // update checks enabled.
+        val testBuild = targetAbi == "x86_64" ||
+            (findProperty("ciTest") as String?)?.equals("true", ignoreCase = true) == true
+        buildConfigField("boolean", "IS_TEST_BUILD", testBuild.toString())
         ndk {
             abiFilters += listOf(targetAbi)
         }

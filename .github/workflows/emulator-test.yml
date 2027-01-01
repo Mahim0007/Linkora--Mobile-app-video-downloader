@@ -28,7 +28,7 @@ jobs:
         run: |
           echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > /tmp/linkora-release.jks
           curl -sL -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v8.9.0/gradle/wrapper/gradle-wrapper.jar
-          bash gradlew :app:assembleRelease -PtestAbi=x86_64 --no-daemon
+          bash gradlew :app:assembleRelease -PtestAbi=x86_64 -PciTest=true --no-daemon
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -46,3 +46,11 @@ jobs:
             sleep 20
             adb shell pidof app.linkora || (adb logcat -d | tail -200; exit 1)
             echo "App launched and stayed alive"
+            # CI/test builds must never show the in-app update popup.
+            adb shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 || true
+            if adb shell cat /sdcard/window.xml 2>/dev/null | grep -q "Update available"; then
+              echo "FAIL: update popup appeared in a CI test build"
+              adb logcat -d | tail -100
+              exit 1
+            fi
+            echo "No update popup in CI test build"

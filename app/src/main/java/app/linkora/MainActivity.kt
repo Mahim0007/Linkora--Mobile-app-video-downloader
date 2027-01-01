@@ -449,8 +449,11 @@ private fun LinkoraRoot(
             } else {
                 screen = Screen.ONBOARDING
             }
-            // In-app update check (GitHub Releases)
-            updateInfo = Updater.check()
+            // In-app update check (GitHub Releases). Skipped entirely on
+            // debug, CI/emulator test builds and emulator runs so the
+            // popup never blocks tests; only official releases on real
+            // phones get the update prompt.
+            updateInfo = if (Updater.isTestBuild()) null else Updater.check()
         }
         LaunchedEffect(sharedLink) {
             if (sharedLink != null && screen == Screen.MAIN) {
