@@ -38,6 +38,10 @@ object NativeMuxer {
     internal fun isSupportedAudioMime(mime: String?): Boolean =
         mime != null && mime.lowercase() in SUPPORTED_AUDIO_MIMES
 
+    /** True when PTS moves backwards (H.264/HEVC B-frames in decode order). */
+    internal fun hasOutOfOrderPts(lastPtsUs: Long, rawPtsUs: Long): Boolean =
+        lastPtsUs >= 0L && rawPtsUs < lastPtsUs
+
     /**
      * Muxes [videoFile] (and optional [audioFile]) into [outputFile] as MP4.
      * Returns `true` only when [outputFile] was written cleanly and is non-empty.
@@ -56,6 +60,7 @@ object NativeMuxer {
         val audioExtractor = if (audioFile != null) MediaExtractor() else null
         var muxer: MediaMuxer? = null
         var muxerStarted = false
+        var succeeded = false
 
         return try {
             videoExtractor.setDataSource(videoFile.absolutePath)
@@ -110,6 +115,7 @@ object NativeMuxer {
 
             val ok = outputFile.isFile && outputFile.length() > 0L
             if (ok) {
+                succeeded = true
                 runCatching { Log.i(TAG, "NativeMuxer succeeded: ${outputFile.length()} bytes") }
             }
             ok
@@ -123,7 +129,7 @@ object NativeMuxer {
                 if (muxerStarted) runCatching { muxer.stop() }
                 runCatching { muxer.release() }
             }
-            if (outputFile.exists() && outputFile.length() <= 0L) {
+            if (!succeeded && outputFile.exists()) {
                 runCatching { outputFile.delete() }
             }
         }
@@ -163,8 +169,10 @@ object NativeMuxer {
                 extractor.advance()
                 continue
             }
-            // Guarantee strictly non-decreasing timestamps for MediaMuxer stability.
-            val pts = if (lastPtsUs >= 0L && rawPts < lastPtsUs) lastPtsUs + 1L else rawPts
+            // B-frames produce non-monotonic PTS in decode order; bail out so
+            // FFmpeg -c copy preserves exact composition timestamps (ctts) and full FPS.
+            if (hasOutOfOrderPts(lastPtsUs, rawPts)) return false
+            val pts = rawPts
             lastPtsUs = pts
 
             info.offset = 0

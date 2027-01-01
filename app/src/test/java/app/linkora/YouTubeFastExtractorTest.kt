@@ -249,6 +249,9 @@ class YouTubeFastExtractorTest {
         assertFalse(NativeMuxer.isSupportedVideoMime("video/x-vnd.on2.vp9"))
         assertTrue(NativeMuxer.isSupportedAudioMime("audio/mp4a-latm"))
         assertFalse(NativeMuxer.isSupportedAudioMime("audio/opus"))
+        assertFalse(NativeMuxer.hasOutOfOrderPts(-1L, 0L))
+        assertFalse(NativeMuxer.hasOutOfOrderPts(33_333L, 66_666L))
+        assertTrue(NativeMuxer.hasOutOfOrderPts(133_333L, 66_666L))
     }
 
     @Test
