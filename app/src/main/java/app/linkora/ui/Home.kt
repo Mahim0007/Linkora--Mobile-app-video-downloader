@@ -334,6 +334,7 @@ fun HomeScreen(
     onDeleteItem: (DownloadItem, Boolean) -> Unit = { _, _ -> },
     onRenameItem: (Long, String) -> Unit = { _, _ -> },
     onToggleFavoriteItem: (DownloadItem) -> Unit = {},
+    onTrimItem: (DownloadItem) -> Unit = {},
     hasServer: Boolean = false,
     onSearch: suspend (String) -> Result<List<SearchItem>> = {
         Result.failure(IllegalStateException("Search needs the Linkora server."))
@@ -832,6 +833,7 @@ fun HomeScreen(
             onToggleFavorite = {
                 optionsFor = null; onToggleFavoriteItem(item)
             },
+            onTrim = { optionsFor = null; onTrimItem(item) },
         )
     }
     sheetFor?.let { media ->

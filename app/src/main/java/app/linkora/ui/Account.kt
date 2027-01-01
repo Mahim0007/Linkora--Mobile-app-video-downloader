@@ -1782,6 +1782,7 @@ fun DownloadsScreen(
     onRename: (Long, String) -> Unit = { _, _ -> },
     onShare: (DownloadItem) -> Unit = {},
     onToggleFavorite: (DownloadItem) -> Unit = {},
+    onTrim: (DownloadItem) -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
     var optionsFor by remember { mutableStateOf<DownloadItem?>(null) }
@@ -1880,6 +1881,7 @@ fun DownloadsScreen(
                     onDelete(live, deleteFile)
                 },
                 onToggleFavorite = { onToggleFavorite(live) },
+                onTrim = { optionsFor = null; onTrim(live) },
             )
         }
     }

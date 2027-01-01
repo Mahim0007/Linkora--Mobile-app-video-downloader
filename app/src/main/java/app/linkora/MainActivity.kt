@@ -100,6 +100,7 @@ import app.linkora.ui.ProfileScreen
 import app.linkora.ui.SettingsScreen
 import app.linkora.ui.StorageScreen
 import app.linkora.ui.Tab
+import app.linkora.ui.TrimSheet
 import app.linkora.update.UpdateInfo
 import app.linkora.update.Updater
 import androidx.compose.material3.AlertDialog
@@ -247,6 +248,8 @@ private fun LinkoraRoot(
         var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
         var updateProgress by remember { mutableStateOf<Float?>(null) }
         var updateError by remember { mutableStateOf<String?>(null) }
+        // Item whose Trim / Ringtone sheet is open (null = closed).
+        var trimItem by remember { mutableStateOf<DownloadItem?>(null) }
         // True fullscreen: hide bottom nav + safe-area padding.
         var playerFullscreen by remember { mutableStateOf(false) }
         // Tab switch animation: content slides in from the side
@@ -745,6 +748,7 @@ private fun LinkoraRoot(
                     app.db.setFavorite(item.id, !item.favorite)
                     app.engine.refresh()
                 },
+                onTrim = { trimItem = it },
             )
             Screen.MAIN -> Scaffold(
                 containerColor = if (playerFullscreen || VideoPip.inPip) Color.Black else Color.Transparent,
@@ -816,6 +820,7 @@ private fun LinkoraRoot(
                             defaultAudio = app.prefs.defaultAudio,
                             hasServer = app.api.hasServer,
                             onSearch = { app.api.search(it) },
+                            onTrimItem = { trimItem = it },
                             onQueuePlaylist = { playlist, entries, kind ->
                                 entries.forEach { entry ->
                                     app.engine.enqueueByUrl(
@@ -852,6 +857,7 @@ private fun LinkoraRoot(
                                 app.db.setFavorite(item.id, !item.favorite)
                                 app.engine.refresh()
                             },
+                            onTrim = { trimItem = it },
                         )
                         Tab.PLAYER -> PlayerScreen(
                             item = playing?.let { p -> items.firstOrNull { it.id == p.id } ?: p },
@@ -889,10 +895,24 @@ private fun LinkoraRoot(
                                 tab = Tab.LIBRARY
                                 }
                             },
+                            onTrim = { trimItem = it },
                         )
                     }
                 }
             }
+        }
+
+        if (!VideoPip.inPip) trimItem?.let { item ->
+            TrimSheet(
+                item = item,
+                db = app.db,
+                onDismiss = { trimItem = null },
+                onSaved = { hint ->
+                    trimItem = null
+                    app.engine.refresh()
+                    Toast.makeText(context, hint, Toast.LENGTH_LONG).show()
+                },
+            )
         }
 
         if (!VideoPip.inPip) updateInfo?.let { info ->

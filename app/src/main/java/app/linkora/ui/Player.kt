@@ -40,6 +40,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Fullscreen
@@ -166,6 +168,7 @@ fun PlayerScreen(
     onNext: (DownloadItem) -> Unit,
     onExtractAudio: (DownloadItem) -> Unit,
     onFullscreenChanged: (Boolean) -> Unit,
+    onTrim: (DownloadItem) -> Unit = {},
 ) {
     val c = LocalLinkoraColors.current
     val context = LocalContext.current
@@ -206,9 +209,9 @@ fun PlayerScreen(
     }
 
     if (item.kind == MediaKind.AUDIO) {
-        AudioPlayerHost(item, queue, onBack, onShare, onOpenWith, onNext, onExtractAudio, onFullscreenChanged)
+        AudioPlayerHost(item, queue, onBack, onShare, onOpenWith, onNext, onExtractAudio, onFullscreenChanged, onTrim)
     } else {
-        VideoPlayerHost(item, queue, onBack, onShare, onOpenWith, onNext, onExtractAudio, onFullscreenChanged)
+        VideoPlayerHost(item, queue, onBack, onShare, onOpenWith, onNext, onExtractAudio, onFullscreenChanged, onTrim)
     }
 }
 
@@ -222,6 +225,7 @@ private fun AudioPlayerHost(
     onNext: (DownloadItem) -> Unit,
     onExtractAudio: (DownloadItem) -> Unit,
     onFullscreenChanged: (Boolean) -> Unit,
+    onTrim: (DownloadItem) -> Unit,
 ) {
     val context = LocalContext.current
     var controller by remember { mutableStateOf<MediaController?>(null) }
@@ -234,7 +238,7 @@ private fun AudioPlayerHost(
     LaunchedEffect(controller, item.id) {
         controller?.let { syncAudioQueue(context, it, item, queue) }
     }
-    PlayerContent(item, queue, controller, onBack, onShare, onOpenWith, onNext, onExtractAudio, onFullscreenChanged)
+    PlayerContent(item, queue, controller, onBack, onShare, onOpenWith, onNext, onExtractAudio, onFullscreenChanged, onTrim)
 }
 
 /** Point the service queue at [item] within the downloaded-audio list,
@@ -329,6 +333,7 @@ private fun VideoPlayerHost(
     onNext: (DownloadItem) -> Unit,
     onExtractAudio: (DownloadItem) -> Unit,
     onFullscreenChanged: (Boolean) -> Unit,
+    onTrim: (DownloadItem) -> Unit,
 ) {
     val context = LocalContext.current
     val player = remember(item.id) {
@@ -422,7 +427,7 @@ private fun VideoPlayerHost(
             player.release()
         }
     }
-    PlayerContent(item, queue, player, onBack, onShare, onOpenWith, onNext, onExtractAudio, onFullscreenChanged)
+    PlayerContent(item, queue, player, onBack, onShare, onOpenWith, onNext, onExtractAudio, onFullscreenChanged, onTrim)
 }
 
 @Composable
@@ -436,6 +441,7 @@ private fun PlayerContent(
     onNext: (DownloadItem) -> Unit,
     onExtractAudio: (DownloadItem) -> Unit,
     onFullscreenChanged: (Boolean) -> Unit,
+    onTrim: (DownloadItem) -> Unit,
 ) {
     val c = LocalLinkoraColors.current
     val context = LocalContext.current
@@ -1336,6 +1342,39 @@ private fun PlayerContent(
                 Icon(Icons.Filled.Download, "Extract audio", tint = c.secondaryInk,
                     modifier = Modifier.size(22.dp))
             }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        // Trim / ringtone cutter: cut a clip or make a ringtone on-device.
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                .background(c.surface)
+                .border(1.dp, c.border, RoundedCornerShape(18.dp))
+                .clickable { onTrim(item) }
+                .padding(horizontal = 16.dp, vertical = 15.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(44.dp).clip(RoundedCornerShape(13.dp))
+                    .background(c.accentSoft),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.ContentCut, null, tint = c.accent,
+                    modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Trim & ringtone", color = c.ink,
+                    fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
+                Text(
+                    if (item.kind == MediaKind.AUDIO)
+                        "Cut a clip or make a ringtone · MP3 320k"
+                    else "Cut a video clip or make a ringtone",
+                    color = c.secondaryInk, fontSize = 12.5.sp,
+                )
+            }
+            Icon(Icons.Filled.ChevronRight, "Trim", tint = c.secondaryInk,
+                modifier = Modifier.size(22.dp))
         }
 
         Spacer(Modifier.height(18.dp))
