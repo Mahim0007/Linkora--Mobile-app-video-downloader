@@ -1210,11 +1210,11 @@ private fun ExtractorCard(
             media.author.takeIf { it.isNotBlank() }?.let { "Posted by $it" },
             "DASH video + audio auto-merged",
         ).filterNotNull().joinToString(" \u00b7 ")
-        Platform.TIKTOK -> listOf(
+        Platform.TIKTOK -> listOfNotNull(
             media.author.takeIf { it.isNotBlank() }?.let { "Posted by $it" },
             "Watermark-free stream",
-            formatDuration(media.durationSec),
-        ).filter { it.isNotBlank() }.joinToString(" \u00b7 ")
+            formatDuration(media.durationSec).takeIf { it.isNotBlank() },
+        ).joinToString(" \u00b7 ")
         else -> ""
     }
     val thumbChip = when (media.platform) {

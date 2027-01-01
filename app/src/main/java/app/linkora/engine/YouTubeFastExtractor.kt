@@ -789,7 +789,7 @@ object YouTubeFastExtractor {
         isCancelled: () -> Boolean,
         headers: Map<String, String> = emptyMap(),
         onProgress: (Float) -> Unit,
-    ) = downloadStreamChunked(itemId, streamUrl, expectedBytes, destFile, isCancelled, onProgress, headers)
+    ) = downloadStreamChunked(itemId, streamUrl, expectedBytes, destFile, isCancelled, headers, onProgress)
 
     /**
      * Pure segment planner (JVM unit-testable): partitions `[startOffset, totalBytes)`
@@ -823,8 +823,8 @@ object YouTubeFastExtractor {
         expectedBytes: Long,
         destFile: File,
         isCancelled: () -> Boolean,
-        onProgress: (Float) -> Unit,
         headers: Map<String, String> = emptyMap(),
+        onProgress: (Float) -> Unit,
     ) {
         if (destFile.isFile && destFile.length() > 0L &&
             (expectedBytes <= 0L || destFile.length() >= expectedBytes)
