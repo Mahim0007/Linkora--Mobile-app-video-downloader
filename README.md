@@ -34,6 +34,7 @@ No account needed. History and files stay on your phone.
 | 🧵 **Crash-proof queue** | Queue 20–30 downloads: bounded parallelism (1 on low-RAM phones, 2 otherwise), streaming to disk, pause/resume, survives app restart |
 | 🗂️ **On-device history** | Every download saved on the phone — offline play, search, filters, share/rename/delete. Works in guest mode. |
 | 🎧 **Studio players** | Offline video player + audio player with waveform, speed control, repeat. Audio plays in the **background** (Media3 session: notification + lock-screen/headset play-pause-next-previous over your downloaded songs) |
+| ✂️ **Trim & ringtone cutter** | Cut any saved audio or video on-device: MP3 320k audio clip, stream-copied video clip, or an audio-only ringtone saved straight to the phone's **Ringtones** folder (waveform handles, ±1 s steps, 15/30/45 s presets) |
 | ⚡ **Instant preview** | Paste a link → thumbnail + title in ~1 second while formats load in the background; repeat links resolve instantly from cache |
 | 🔎 **Search** | In-app **YouTube** search runs on-device — tap a result for the usual format sheet. Other platforms are link-paste only |
 | 📃 **Playlists** | Paste a playlist link → pick items with checkboxes (select all/none) → queue as best video (up to 1080p) or MP3 320. Resolved on-device, up to 50 items |

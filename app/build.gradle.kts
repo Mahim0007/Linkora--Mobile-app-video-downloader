@@ -14,8 +14,8 @@ android {
         applicationId = "app.linkora"
         minSdk = 24
         targetSdk = 35
-        versionCode = 40
-        versionName = "1.5.9"
+        versionCode = 41
+        versionName = "1.6.0"
         // Build one ABI per APK to keep downloads small:
         // default = arm64-v8a (64-bit), -PtestAbi=armeabi-v7a (32-bit), -PtestAbi=x86_64 (emulator CI).
         val targetAbi = (findProperty("testAbi") as String?) ?: "arm64-v8a"
