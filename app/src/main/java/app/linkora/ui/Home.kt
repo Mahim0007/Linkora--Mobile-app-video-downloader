@@ -99,6 +99,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.linkora.BuildConfig
 import app.linkora.data.DownloadItem
 import app.linkora.data.FormatOption
 import app.linkora.data.MediaKind
@@ -470,11 +471,13 @@ fun HomeScreen(
         }
     }
 
+    val homePadH = if (BuildConfig.IS_ARM32_BUILD) 16.dp else 18.dp
+    val homeGap = if (BuildConfig.IS_ARM32_BUILD) 16.dp else 14.dp
     LazyColumn(
         Modifier.fillMaxSize().background(Color.Transparent)
             .ambientGlow(c.accent, alpha = 0.08f)
-            .padding(horizontal = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(horizontal = homePadH),
+        verticalArrangement = Arrangement.spacedBy(homeGap),
     ) {
         item {
             Spacer(Modifier.height(10.dp))

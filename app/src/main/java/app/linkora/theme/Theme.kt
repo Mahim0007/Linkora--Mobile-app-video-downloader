@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.googlefonts.Font
 import androidx.compose.ui.text.googlefonts.GoogleFont
+import app.linkora.BuildConfig
 import app.linkora.R
 
 /** Design tokens from Kaiser's Figma design system (Studio Graphite + Warm Paper). */
@@ -196,12 +197,22 @@ fun LinkoraTheme(mode: ThemeMode, content: @Composable () -> Unit) {
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
     val widthDp = configuration.screenWidthDp
-    val uiScale = if (widthDp in 1..359) {
+    // 32-bit-only layout calibration: older 32-bit phones (e.g. Samsung F13 with
+    // One UI display zoom / large fontScale) push fixed-height rows and buttons
+    // out of alignment. 64-bit builds stay 100% untouched.
+    val uiScale = if (BuildConfig.IS_ARM32_BUILD) {
+        when {
+            widthDp in 1..359 -> (widthDp / 372f).coerceAtLeast(0.84f)
+            widthDp in 360..400 -> 0.92f
+            else -> 0.96f
+        }
+    } else if (widthDp in 1..359) {
         (widthDp / 360f).coerceAtLeast(0.85f)
     } else 1f
+    val maxFontScale = if (BuildConfig.IS_ARM32_BUILD) 1.05f else 1.3f
     val adaptedDensity = Density(
         density = density.density * uiScale,
-        fontScale = density.fontScale.coerceIn(0.85f, 1.3f),
+        fontScale = density.fontScale.coerceIn(0.85f, maxFontScale),
     )
     CompositionLocalProvider(
         LocalLinkoraColors provides colors,

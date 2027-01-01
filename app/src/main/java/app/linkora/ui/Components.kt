@@ -99,6 +99,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.linkora.BuildConfig
 import app.linkora.data.DownloadItem
 import app.linkora.data.MediaKind
 import app.linkora.data.Platform
@@ -512,9 +513,11 @@ fun BottomNav(current: Tab, onSelect: (Tab) -> Unit) {
     val c = LocalLinkoraColors.current
     Column(Modifier.fillMaxWidth().background(c.surface)) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.border))
+        val navHorizontalPad = if (BuildConfig.IS_ARM32_BUILD) 16.dp else 24.dp
+        val navVerticalPad = if (BuildConfig.IS_ARM32_BUILD) 8.dp else 10.dp
         BoxWithConstraints(
             Modifier.fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 10.dp),
+                .padding(horizontal = navHorizontalPad, vertical = navVerticalPad),
         ) {
             val tabWidth = maxWidth / Tab.entries.size
             // Sliding indicator pill: springs to the selected tab.
@@ -526,9 +529,10 @@ fun BottomNav(current: Tab, onSelect: (Tab) -> Unit) {
                 ),
                 label = "navPill",
             )
+            val pillHeight = if (BuildConfig.IS_ARM32_BUILD) 56.dp else 52.dp
             Box(
                 Modifier.offset(x = pillOffset.coerceIn(0.dp, tabWidth * (Tab.entries.size - 1)))
-                    .width(tabWidth).height(52.dp)
+                    .width(tabWidth).height(pillHeight)
                     .clip(RoundedCornerShape(14.dp))
                     .background(c.raised),
             )
@@ -553,7 +557,7 @@ fun BottomNav(current: Tab, onSelect: (Tab) -> Unit) {
                         tween(250), label = "navLabel",
                     )
                     Column(
-                        Modifier.weight(1f).height(52.dp)
+                        Modifier.weight(1f).heightIn(min = pillHeight)
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { onSelect(tab) }
                             .padding(vertical = 6.dp),
@@ -568,10 +572,11 @@ fun BottomNav(current: Tab, onSelect: (Tab) -> Unit) {
                             },
                             contentDescription = tab.label,
                             tint = iconTint,
-                            modifier = Modifier.size(24.dp).scale(iconScale),
+                            modifier = Modifier.size(if (BuildConfig.IS_ARM32_BUILD) 22.dp else 24.dp).scale(iconScale),
                         )
                         Text(
-                            tab.label, fontSize = 12.sp, maxLines = 1,
+                            tab.label, fontSize = 12.sp, maxLines = 1, softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             color = labelColor,
                             fontWeight = if (selected) FontWeight.Bold
                                 else FontWeight.Medium,

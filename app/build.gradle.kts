@@ -18,8 +18,10 @@ android {
         versionName = "1.5.7"
         // Build one ABI per APK to keep downloads small:
         // default = arm64-v8a (64-bit), -PtestAbi=armeabi-v7a (32-bit), -PtestAbi=x86_64 (emulator CI).
+        val targetAbi = (findProperty("testAbi") as String?) ?: "arm64-v8a"
+        buildConfigField("boolean", "IS_ARM32_BUILD", (targetAbi == "armeabi-v7a").toString())
         ndk {
-            abiFilters += listOf((findProperty("testAbi") as String?) ?: "arm64-v8a")
+            abiFilters += listOf(targetAbi)
         }
     }
 

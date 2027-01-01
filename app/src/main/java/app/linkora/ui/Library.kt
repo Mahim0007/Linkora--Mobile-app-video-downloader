@@ -86,6 +86,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.linkora.BuildConfig
 import app.linkora.data.DownloadItem
 import app.linkora.data.DownloadState
 import app.linkora.data.MediaKind
@@ -218,10 +219,12 @@ fun LibraryScreen(
         selectedIds = emptySet()
     }
 
+    val libPadH = if (BuildConfig.IS_ARM32_BUILD) 16.dp else 18.dp
+    val libGap = if (BuildConfig.IS_ARM32_BUILD) 12.dp else 12.dp
     Box(Modifier.fillMaxSize().background(Color.Transparent)) {
     LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize().padding(horizontal = libPadH),
+        verticalArrangement = Arrangement.spacedBy(libGap),
     ) {
         item {
             Spacer(Modifier.height(12.dp))
