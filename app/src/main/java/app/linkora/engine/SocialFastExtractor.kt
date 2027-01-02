@@ -1034,7 +1034,14 @@ object SocialFastExtractor {
         // are `\/`. Unescape both for regex parsing, and also match the
         // raw form (some pages/embeds expose plain JSON).
         val search = if (platform == Platform.INSTAGRAM) {
-            html.replace("\\/", "/").replace("\\\"", "\"")
+            // Nested JSON inside contextJSON can carry single (`\/`, `\"`)
+            // or double (`\\/`, `\\"`, `\\u`) escapes depending on the
+            // page layer; normalise both before regex parsing.
+            html.replace("\\\\/", "/")
+                .replace("\\/", "/")
+                .replace("\\\\\"", "\"")
+                .replace("\\\"", "\"")
+                .replace("\\\\u", "\\u")
         } else html
         val thumb = meta("og:image")?.takeIf { it.startsWith("http") } ?: run {
             Regex(""""display_url"\s*:\s*"((?:[^"\\]|\\.)+)"""").find(search)

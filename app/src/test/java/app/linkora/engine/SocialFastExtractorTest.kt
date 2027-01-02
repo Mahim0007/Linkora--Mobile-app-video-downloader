@@ -218,8 +218,10 @@ class SocialFastExtractorTest {
 
     @Test
     fun instagramShortcodeMediaIdRoundTrip() {
+        // Canonical IG shortcodes never start with 'A': that is the zero
+        // digit, which has no leading-zero representation in the numeric id.
         val shortcodes = listOf(
-            "AbC123xyz", "Yv5Pcb2ZU36", "B8kQ1zXy-_9", "C1234567890",
+            "AbC123xyz".drop(1), "Yv5Pcb2ZU36", "B8kQ1zXy-_9", "C1234567890",
         )
         for (sc in shortcodes) {
             val id = SocialFastExtractor.instagramShortcodeToMediaId(sc)
@@ -227,6 +229,7 @@ class SocialFastExtractorTest {
             assertEquals(sc, SocialFastExtractor.instagramMediaIdToShortcode(id!!))
         }
         assertEquals("0", SocialFastExtractor.instagramShortcodeToMediaId("A"))
+        assertEquals("A", SocialFastExtractor.instagramMediaIdToShortcode("0"))
         assertNull(SocialFastExtractor.instagramShortcodeToMediaId("bad!code"))
         assertNull(SocialFastExtractor.instagramShortcodeToMediaId(""))
         assertNull(SocialFastExtractor.instagramMediaIdToShortcode("not-a-number"))
