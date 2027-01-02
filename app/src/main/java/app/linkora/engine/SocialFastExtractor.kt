@@ -5,6 +5,7 @@ import app.linkora.data.FormatOption
 import app.linkora.data.MediaKind
 import app.linkora.data.Platform
 import app.linkora.data.ResolvedMedia
+import okhttp3.Call
 import okhttp3.Headers
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -13,7 +14,13 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.math.BigInteger
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 /**
  * Multi-platform pure-JVM fast path (1-3 s, zero Python boot) for:
@@ -39,14 +46,19 @@ object SocialFastExtractor {
     // Fast-probe budgets: a slow/failed probe must give way to the
     // yt-dlp fallback quickly instead of hanging for the shared
     // client's default 60 s read timeout.
-    private const val IG_EMBED_TIMEOUT_MS = 2_600L
-    private const val IG_CANONICAL_TIMEOUT_MS = 3_400L
+    private const val IG_API_TIMEOUT_MS = 1_600L
+    private const val IG_EMBED_TIMEOUT_MS = 2_000L
+    private const val IG_CANONICAL_TIMEOUT_MS = 2_400L
+    private const val IG_SHARE_TIMEOUT_MS = 2_200L
     private const val FB_TIMEOUT_MS = 2_800L
     private const val TIKTOK_TIMEOUT_MS = 3_400L
 
-    private const val MAX_IG_BYTES = 900_000
+    private const val MAX_IG_BYTES = 700_000
+    private const val MAX_IG_API_BYTES = 300_000
     private const val MAX_FB_BYTES = 700_000
     private const val TIKTOK_MAX_BYTES = 900_000
+
+    private const val IG_APP_ID = "936619743392459"
 
     private val probeClient: OkHttpClient by lazy {
         NewPipeDownloader.httpClient().newBuilder()
@@ -455,6 +467,7 @@ object SocialFastExtractor {
     private data class ProbePage(
         val html: String,
         val chainHeaders: List<Headers>,
+        val finalUrl: String,
     )
 
     /**
@@ -463,6 +476,8 @@ object SocialFastExtractor {
      * straddles the chunk boundary is still complete). The body is decoded
      * once as UTF-8 at the end; marker scanning uses raw bytes (ASCII-safe)
      * so a multi-byte character split across chunks cannot corrupt it.
+     * [activeCall], when given, exposes the OkHttp call so a racing probe
+     * can be cancelled once another one has already answered.
      */
     private fun fetchHtmlLimited(
         url: String,
@@ -470,45 +485,56 @@ object SocialFastExtractor {
         timeoutMs: Long,
         stopMarkers: List<String>,
         maxBytes: Int,
+        activeCall: AtomicReference<Call?>? = null,
     ): ProbePage {
         val builder = Request.Builder().url(url)
         headers.forEach { (key, value) -> builder.header(key, value) }
         val call = probeClient.newCall(builder.build())
+        activeCall?.set(call)
         call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
         val started = System.currentTimeMillis()
-        call.execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
-            val body = resp.body ?: throw IOException("Empty body")
-            val chain = generateSequence(resp) { it.priorResponse }
-                .map { it.headers }
-                .toList()
-            val source = body.source()
-            val bytes = ByteArrayOutputStream(64 * 1024)
-            val window = StringBuilder()
-            val chunk = ByteArray(16 * 1024)
-            var total = 0
-            var markersHit = stopMarkers.isEmpty()
-            var extraAfterHit = 0
-            while (total < maxBytes) {
-                val read = source.read(chunk, 0, minOf(chunk.size, maxBytes - total))
-                if (read <= 0) break
-                bytes.write(chunk, 0, read)
-                total += read
-                if (!markersHit) {
-                    window.append(String(chunk, 0, read, Charsets.ISO_8859_1))
-                    if (stopMarkers.any { window.contains(it) }) markersHit = true
-                    if (window.length > 65_536) window.delete(0, window.length - 32_768)
-                } else if (stopMarkers.isNotEmpty()) {
-                    extraAfterHit += read
-                    if (extraAfterHit >= 24_576) break
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+                val body = resp.body ?: throw IOException("Empty body")
+                val chain = generateSequence(resp) { it.priorResponse }
+                    .map { it.headers }
+                    .toList()
+                val finalUrl = resp.request.url.toString()
+                val source = body.source()
+                val bytes = ByteArrayOutputStream(64 * 1024)
+                val window = StringBuilder()
+                val chunk = ByteArray(16 * 1024)
+                var total = 0
+                var markersHit = stopMarkers.isEmpty()
+                var extraAfterHit = 0
+                while (total < maxBytes) {
+                    val read = source.read(chunk, 0, minOf(chunk.size, maxBytes - total))
+                    if (read <= 0) break
+                    bytes.write(chunk, 0, read)
+                    total += read
+                    if (!markersHit) {
+                        window.append(String(chunk, 0, read, Charsets.ISO_8859_1))
+                        if (stopMarkers.any { window.contains(it) }) markersHit = true
+                        if (window.length > 65_536) window.delete(0, window.length - 32_768)
+                    } else if (stopMarkers.isNotEmpty()) {
+                        extraAfterHit += read
+                        if (extraAfterHit >= 24_576) break
+                    }
                 }
+                Log.i(
+                    TAG,
+                    "probe ${url.substringBefore('?')} -> $total bytes in " +
+                        "${System.currentTimeMillis() - started} ms",
+                )
+                return ProbePage(
+                    String(bytes.toByteArray(), Charsets.UTF_8),
+                    chain,
+                    finalUrl,
+                )
             }
-            Log.i(
-                TAG,
-                "probe ${url.substringBefore('?')} -> $total bytes in " +
-                    "${System.currentTimeMillis() - started} ms",
-            )
-            return ProbePage(String(bytes.toByteArray(), Charsets.UTF_8), chain)
+        } finally {
+            activeCall?.compareAndSet(call, null)
         }
     }
 
@@ -530,63 +556,278 @@ object SocialFastExtractor {
         return pairs.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
-    internal fun extractInstagramShortcode(url: String): String? =
-        Regex("""(?i)instagram\.com/(?:reel|reels|p|tv)/([A-Za-z0-9_-]{5,20})""")
-            .find(url)?.groupValues?.getOrNull(1)
+    internal data class InstagramTarget(val kind: String, val shortcode: String)
 
     /**
-     * Instagram fast probe (target 1-3 s):
-     *  1. `/embed/captioned/` page — a few dozen KB, usually contains
-     *     `video_url` / `video_versions` without a login wall. Read with
-     *     early exit as soon as the video JSON appears.
-     *  2. Canonical post page as fallback, also streamed with early exit.
-     * Both probes use a hard 2.6-3.4 s call timeout so a failure hands
-     * over to yt-dlp quickly instead of hanging on the 60 s default.
+     * Parses the post id from any instagram.com post form (`/reel/`,
+     * `/reels/`, `/p/`, `/tv/`). Returns null for `/share/...` links,
+     * which carry no id until the redirect is followed.
      */
-    private fun resolveInstagram(normalizedUrl: String): SocialPlan {
-        val shortcode = extractInstagramShortcode(normalizedUrl)
-            ?: throw IOException("No Instagram post id in URL")
-        val kind = if (Regex("""(?i)instagram\.com/(?:reel|reels)/""")
-                .containsMatchIn(normalizedUrl)
-        ) "reel" else "p"
-        val embedUrl = "https://www.instagram.com/$kind/$shortcode/embed/captioned/"
-        val headers = mapOf(
+    internal fun parseInstagramTarget(url: String): InstagramTarget? {
+        val m = Regex("""(?i)instagram\.com/(reel|reels|p|tv)/([A-Za-z0-9_-]{5,20})""")
+            .find(url) ?: return null
+        val kind = if (m.groupValues[1].lowercase().startsWith("reel")) "reel" else "p"
+        return InstagramTarget(kind, m.groupValues[2])
+    }
+
+    internal fun extractInstagramShortcode(url: String): String? =
+        parseInstagramTarget(url)?.shortcode
+
+    // Instagram media-id alphabet (URL-safe base64, no padding).
+    private const val IG_ID_ALPHABET =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+    /** Shortcode -> numeric media pk (used by the web JSON API). */
+    internal fun instagramShortcodeToMediaId(shortcode: String): String? {
+        if (shortcode.isEmpty() || shortcode.length > 24) return null
+        var value = BigInteger.ZERO
+        val base = BigInteger.valueOf(64L)
+        for (ch in shortcode) {
+            val digit = IG_ID_ALPHABET.indexOf(ch)
+            if (digit < 0) return null
+            value = value.multiply(base).add(BigInteger.valueOf(digit.toLong()))
+        }
+        return value.toString()
+    }
+
+    /** Inverse of [instagramShortcodeToMediaId] (round-trip tests). */
+    internal fun instagramMediaIdToShortcode(mediaId: String): String? {
+        val numeric = runCatching { BigInteger(mediaId) }.getOrNull() ?: return null
+        if (numeric.signum() < 0) return null
+        if (numeric == BigInteger.ZERO) return "A"
+        val base = BigInteger.valueOf(64L)
+        val sb = StringBuilder()
+        var value = numeric
+        while (value > BigInteger.ZERO) {
+            val (quotient, remainder) = value.divideAndRemainder(base)
+            sb.append(IG_ID_ALPHABET[remainder.toInt()])
+            value = quotient
+        }
+        return sb.reverse().toString()
+    }
+
+    private val IG_HTML_HEADERS by lazy {
+        mapOf(
             "User-Agent" to MOBILE_UA,
             "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language" to "en-US,en;q=0.9",
         )
-        val markers = listOf("\"video_url\"", "\"video_versions\"", "og:video")
+    }
 
-        // 1) Embed page first.
-        val embedStarted = System.currentTimeMillis()
-        val embed = runCatching {
-            fetchHtmlLimited(embedUrl, headers, IG_EMBED_TIMEOUT_MS, markers, MAX_IG_BYTES)
-        }.getOrNull()
-        if (embed != null) {
-            val embedMs = System.currentTimeMillis() - embedStarted
-            val parsed = runCatching {
-                parseOgVideoHtml(normalizedUrl, Platform.INSTAGRAM, embed.html)
-            }.getOrNull()
-            if (parsed != null) {
-                Log.i(TAG, "IG embed probe resolved in $embedMs ms (${embed.html.length} chars)")
+    // Unquoted on purpose: matches BOTH `"video_url"` and the escaped
+    // `\"video_url\"` inside Instagram's contextJSON blob.
+    private val IG_MARKERS = listOf("video_url", "video_versions", "og:video")
+
+    /**
+     * Instagram fast probe (target 1-3 s):
+     *  0. Share links (`/share/...`): one streamed GET follows the redirect;
+     *     parse the landing page or derive the target from its final URL.
+     *  1. JSON API (`/api/v1/media/<id>/info/`, ~1.6 s budget) and the
+     *     lightweight `/embed/captioned/` page race in parallel — the first
+     *     one that yields a direct stream wins and the other call is
+     *     cancelled.
+     *  2. Canonical post page as a last streamed fallback (2.4 s budget).
+     *  3. Anything still failing throws -> yt-dlp fallback.
+     */
+    private fun resolveInstagram(normalizedUrl: String): SocialPlan {
+        var target = parseInstagramTarget(normalizedUrl)
+        if (target == null) {
+            // Share link: follow the redirect once and look at what lands.
+            val shareStarted = System.currentTimeMillis()
+            val landed = fetchHtmlLimited(
+                normalizedUrl, IG_HTML_HEADERS, IG_SHARE_TIMEOUT_MS,
+                IG_MARKERS, MAX_IG_BYTES,
+            )
+            runCatching {
+                parseOgVideoHtml(normalizedUrl, Platform.INSTAGRAM, landed.html)
+            }.getOrNull()?.let { parsed ->
+                Log.i(
+                    TAG,
+                    "IG share probe resolved in ${System.currentTimeMillis() - shareStarted} ms",
+                )
                 return parsed
             }
-            Log.i(TAG, "IG embed probe had no direct stream ($embedMs ms); trying canonical page")
-        } else {
-            Log.i(TAG, "IG embed probe failed in ${System.currentTimeMillis() - embedStarted} ms")
+            target = parseInstagramTarget(landed.finalUrl)
+                ?: throw IOException("No Instagram post id in URL")
         }
+        val shortcode = target.shortcode
+        val mediaId = instagramShortcodeToMediaId(shortcode)
+        val embedUrl = "https://www.instagram.com/${target.kind}/$shortcode/embed/captioned/"
 
-        // 2) Canonical page fallback, still streamed with early exit.
+        val apiCall = AtomicReference<Call?>(null)
+        val embedCall = AtomicReference<Call?>(null)
+
+        // API and embed probes race: the first one that produces a stream
+        // wins and the sibling HTTP call is cancelled right away.
+        var apiError: String? = null
+        var embedError: String? = null
+        val winnerPlan: SocialPlan? = runBlocking {
+            val winner = CompletableDeferred<SocialPlan>()
+            val doneCount = java.util.concurrent.atomic.AtomicInteger(0)
+            fun report(result: Result<SocialPlan>, isApi: Boolean) {
+                result.onSuccess { winner.complete(it) }
+                result.onFailure {
+                    if (isApi) apiError = it.message else embedError = it.message
+                }
+                if (doneCount.incrementAndGet() >= 2) {
+                    winner.completeExceptionally(IOException("Instagram probes failed"))
+                }
+            }
+            val apiJob = launch(Dispatchers.IO) {
+                report(runCatching {
+                    val id = mediaId ?: throw IOException("Bad Instagram shortcode")
+                    val s = System.currentTimeMillis()
+                    val plan = fetchInstagramApi(normalizedUrl, id, apiCall)
+                    Log.i(TAG, "IG api probe resolved in ${System.currentTimeMillis() - s} ms")
+                    plan
+                }, isApi = true)
+            }
+            val embedJob = launch(Dispatchers.IO) {
+                report(runCatching {
+                    val s = System.currentTimeMillis()
+                    val page = fetchHtmlLimited(
+                        embedUrl, IG_HTML_HEADERS, IG_EMBED_TIMEOUT_MS,
+                        IG_MARKERS, MAX_IG_BYTES, embedCall,
+                    )
+                    val plan = parseOgVideoHtml(normalizedUrl, Platform.INSTAGRAM, page.html)
+                    Log.i(
+                        TAG,
+                        "IG embed probe resolved in ${System.currentTimeMillis() - s} ms " +
+                            "(${page.html.length} chars)",
+                    )
+                    plan
+                }, isApi = false)
+            }
+            val plan = runCatching { winner.await() }.getOrNull()
+            // Stop the loser's blocking HTTP read immediately.
+            apiCall.getAndSet(null)?.cancel()
+            embedCall.getAndSet(null)?.cancel()
+            if (plan != null) {
+                apiJob.cancel()
+                embedJob.cancel()
+            }
+            plan
+        }
+        winnerPlan?.let { return it }
+        Log.i(
+            TAG,
+            "IG api+embed race missed (api=$apiError; embed=$embedError); " +
+                "trying canonical page",
+        )
+
         val canonicalStarted = System.currentTimeMillis()
         val canonical = fetchHtmlLimited(
             normalizedUrl,
-            headers + ("User-Agent" to NewPipeDownloader.DEFAULT_USER_AGENT),
+            IG_HTML_HEADERS + ("User-Agent" to NewPipeDownloader.DEFAULT_USER_AGENT),
             IG_CANONICAL_TIMEOUT_MS,
-            markers,
+            IG_MARKERS,
             MAX_IG_BYTES,
         )
         Log.i(TAG, "IG canonical probe fetched in ${System.currentTimeMillis() - canonicalStarted} ms")
         return parseOgVideoHtml(normalizedUrl, Platform.INSTAGRAM, canonical.html)
+    }
+
+    /**
+     * Web JSON API probe: `GET /api/v1/media/<mediaId>/info/` with the
+     * public web app id. A few KB of JSON with `video_versions`, author,
+     * caption and thumbnail — normally the fastest IG source (~0.3-1.2 s).
+     */
+    private fun fetchInstagramApi(
+        normalizedUrl: String,
+        mediaId: String,
+        activeCall: AtomicReference<Call?>,
+    ): SocialPlan {
+        val url = "https://www.instagram.com/api/v1/media/$mediaId/info/"
+        val builder = Request.Builder().url(url)
+            .header("User-Agent", MOBILE_UA)
+            .header("X-IG-App-ID", IG_APP_ID)
+            .header("Accept", "*/*")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Referer", "https://www.instagram.com/")
+        val call = probeClient.newCall(builder.build())
+        activeCall.set(call)
+        call.timeout().timeout(IG_API_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+                val source = resp.body?.source() ?: throw IOException("Empty body")
+                val bytes = ByteArrayOutputStream(16 * 1024)
+                val chunk = ByteArray(8 * 1024)
+                var total = 0
+                while (total < MAX_IG_API_BYTES) {
+                    val read = source.read(chunk, 0, minOf(chunk.size, MAX_IG_API_BYTES - total))
+                    if (read <= 0) break
+                    bytes.write(chunk, 0, read)
+                    total += read
+                }
+                return parseInstagramApiJson(
+                    normalizedUrl,
+                    String(bytes.toByteArray(), Charsets.UTF_8),
+                )
+            }
+        } finally {
+            activeCall.compareAndSet(call, null)
+        }
+    }
+
+    /** Pure parser for the media-info JSON (unit-testable). */
+    internal fun parseInstagramApiJson(normalizedUrl: String, json: String): SocialPlan {
+        val items = JSONObject(json).optJSONArray("items")
+            ?: throw IOException("Instagram API: no items")
+        if (items.length() == 0) throw IOException("Instagram API: item missing")
+        val item = items.optJSONObject(0) ?: throw IOException("Instagram API: item missing")
+        val media = if (item.has("video_versions") || item.has("video_url")) {
+            item
+        } else {
+            val carousel = item.optJSONArray("carousel_media")
+            (0 until (carousel?.length() ?: 0))
+                .mapNotNull { carousel!!.optJSONObject(it) }
+                .firstOrNull { it.has("video_versions") || it.has("video_url") }
+                ?: throw IOException("Instagram item has no video")
+        }
+        val tracks = mutableListOf<SocialVideoTrack>()
+        fun addTrack(url: String, w: Int, h: Int) {
+            val eff = if (w > 0 && h > 0) minOf(w, h) else maxOf(w, h)
+            tracks += SocialVideoTrack(
+                formatId = if (eff > 0) "ig-${eff}p" else "ig-best",
+                url = url,
+                height = eff,
+                width = maxOf(w, h),
+                bitrateBps = 0L,
+                contentLength = 0L,
+            )
+        }
+        val versions = media.optJSONArray("video_versions")
+        if (versions != null) {
+            for (i in 0 until versions.length()) {
+                val v = versions.optJSONObject(i) ?: continue
+                val u = v.optString("url").replace("\\/", "/")
+                if (!u.startsWith("http")) continue
+                val vw = v.optInt("width", 0)
+                val vh = v.optInt("height", 0)
+                addTrack(u, vw, vh)
+            }
+        }
+        if (tracks.isEmpty()) {
+            val single = media.optString("video_url").replace("\\/", "/")
+            if (single.startsWith("http")) {
+                val vw = media.optInt("original_width", 0)
+                val vh = media.optInt("original_height", 0)
+                addTrack(single, vw, vh)
+            }
+        }
+        if (tracks.isEmpty()) throw IOException("Instagram item has no video")
+        val user = item.optJSONObject("user")
+        val author = user?.optString("username").orEmpty()
+            .takeIf { it.isNotBlank() }?.let { "@$it" } ?: "Instagram"
+        val caption = item.optJSONObject("caption")?.optString("text").orEmpty()
+        val title = caption.replace('\n', ' ').trim().take(80)
+            .ifBlank { "Instagram video" }
+        val thumb = item.optJSONObject("image_versions2")?.optJSONArray("candidates")
+            ?.optJSONObject(0)?.optString("url")?.replace("\\/", "/")
+            ?.takeIf { it.startsWith("http") }
+        val duration = item.optLong("video_duration", 0L).coerceAtLeast(0L)
+        return buildPlan(normalizedUrl, Platform.INSTAGRAM, title, author, duration, thumb, tracks)
     }
 
     private fun resolveFacebook(normalizedUrl: String): SocialPlan {
@@ -788,15 +1029,31 @@ object SocialFastExtractor {
         }
 
         val title = meta("og:title")?.take(100)?.ifBlank { null } ?: "${platform.label} video"
+        // Instagram embeds its media JSON inside a string field
+        // (`contextJSON`), where quotes are backslash-escaped and slashes
+        // are `\/`. Unescape both for regex parsing, and also match the
+        // raw form (some pages/embeds expose plain JSON).
+        val search = if (platform == Platform.INSTAGRAM) {
+            // Nested JSON inside contextJSON can carry single (`\/`, `\"`)
+            // or double (`\\/`, `\\"`, `\\u`) escapes depending on the
+            // page layer; normalise both before regex parsing.
+            html.replace("\\\\/", "/")
+                .replace("\\/", "/")
+                .replace("\\\\\"", "\"")
+                .replace("\\\"", "\"")
+                .replace("\\\\u", "\\u")
+        } else html
         val thumb = meta("og:image")?.takeIf { it.startsWith("http") } ?: run {
-            Regex(""""display_url"\s*:\s*"((?:[^"\\]|\\.)+)"""").find(html)
+            Regex(""""display_url"\s*:\s*"((?:[^"\\]|\\.)+)"""").find(search)
                 ?.groupValues?.getOrNull(1)?.let { unescapeJsonUrl(it) }
                 ?.takeIf { it.startsWith("http") }
         }
         val author = if (platform == Platform.INSTAGRAM) {
-            Regex(""""owner"\s*:\s*\{[^{}]{0,160}?"username"\s*:\s*"([^"]{1,40})"""")
-                .find(html)?.groupValues?.getOrNull(1)?.let { "@$it" }
-                ?: platform.label
+            val owner = Regex(""""owner"\s*:\s*\{[^{}]{0,200}?"username"\s*:\s*"([^"]{1,40})"""")
+                .find(search)?.groupValues?.getOrNull(1)
+            val anyUser = Regex(""""username"\s*:\s*"([^"]{1,40})"""").find(search)
+                ?.groupValues?.getOrNull(1)
+            (owner ?: anyUser)?.let { "@$it" } ?: platform.label
         } else platform.label
         val tracks = mutableListOf<SocialVideoTrack>()
 
@@ -811,17 +1068,16 @@ object SocialFastExtractor {
             }
         } else if (platform == Platform.INSTAGRAM) {
             // Newer IG pages expose `video_versions` with real dimensions
-            // (multiple heights); older/embed pages only `video_url`.
+            // (multiple heights); older/embed pages only `video_url` or a
+            // plain `<video src>`.
             val versions = Regex(""""video_versions"\s*:\s*\[(.*?)]""", RegexOption.DOT_MATCHES_ALL)
-                .find(html)?.groupValues?.getOrNull(1)
+                .find(search)?.groupValues?.getOrNull(1)
             if (versions != null) {
                 for (obj in Regex("""\{[^{}]*}""").findAll(versions)) {
                     val o = obj.value
                     val u = Regex(""""url"\s*:\s*"((?:[^"\\]|\\.)+)"""")
                         .find(o)?.groupValues?.getOrNull(1)?.let { unescapeJsonUrl(it) }
-                    if (u.isNullOrBlank() || !u.startsWith("http") ||
-                        !u.contains(".mp4", ignoreCase = true)
-                    ) continue
+                    if (u.isNullOrBlank() || !u.startsWith("http")) continue
                     if (tracks.any { it.url == u }) continue
                     val vw = Regex(""""width"\s*:\s*(\d+)""").find(o)
                         ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
@@ -839,14 +1095,32 @@ object SocialFastExtractor {
                 }
             }
             if (tracks.isEmpty()) {
-                val igUrl = jsonStringField("video_url")
-                if (igUrl != null && igUrl.contains(".mp4", ignoreCase = true)) {
+                val igUrl = Regex(""""video_url"\s*:\s*"(https?:[^"]+)"""")
+                    .find(search)?.groupValues?.getOrNull(1)?.let { unescapeJsonUrl(it) }
+                if (igUrl != null && igUrl.startsWith("http")) {
                     val vh = meta("og:video:height")?.toIntOrNull() ?: 0
                     val vw = meta("og:video:width")?.toIntOrNull() ?: 0
                     val eff = if (vw > 0 && vh > 0) minOf(vw, vh) else vh
                     tracks += SocialVideoTrack(
                         formatId = if (eff > 0) "ig-${eff}p" else "ig-best",
                         url = igUrl,
+                        height = eff,
+                        width = vw,
+                        bitrateBps = 0L,
+                        contentLength = 0L,
+                    )
+                }
+            }
+            if (tracks.isEmpty()) {
+                val srcTag = Regex("""<video[^>]+src=["'](https?:[^"']+)["']""", RegexOption.IGNORE_CASE)
+                    .find(search)?.groupValues?.getOrNull(1)?.let { unescapeJsonUrl(it) }
+                if (srcTag != null && srcTag.startsWith("http")) {
+                    val vh = meta("og:video:height")?.toIntOrNull() ?: 0
+                    val vw = meta("og:video:width")?.toIntOrNull() ?: 0
+                    val eff = if (vw > 0 && vh > 0) minOf(vw, vh) else vh
+                    tracks += SocialVideoTrack(
+                        formatId = if (eff > 0) "ig-${eff}p" else "ig-best",
+                        url = srcTag,
                         height = eff,
                         width = vw,
                         bitrateBps = 0L,
