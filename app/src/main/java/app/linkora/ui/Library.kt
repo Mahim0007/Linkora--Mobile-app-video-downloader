@@ -91,6 +91,7 @@ import app.linkora.BuildConfig
 import app.linkora.data.DownloadItem
 import app.linkora.data.DownloadState
 import app.linkora.data.MediaKind
+import app.linkora.data.Platform
 import app.linkora.data.youtubeThumbnailUrl
 import app.linkora.theme.LocalLinkoraColors
 import app.linkora.theme.MonoFont
@@ -160,10 +161,13 @@ fun LibraryScreen(
     val done = items.filter { it.state == DownloadState.DONE }
     val totalOnDevice = done.sumOf { it.totalBytes }
     // D04 chip order first; Favorites + remaining platforms follow.
+    // Built from Platform.supported so new platforms (e.g. TikTok) are
+    // never silently missing from the filter row.
     val filters = listOf(
         "All", "Video", "Audio", "YouTube", "Instagram",
-        "Favorites", "Facebook", "X", "Reddit",
-    )
+        "Favorites",
+    ) + Platform.supported.map { it.label }
+        .filter { it != "YouTube" && it != "Instagram" }
     // Optimistic undo queue: hides a deleted item immediately and waits
     // 4 s (countdown ring + swipe-to-dismiss) before permanent removal.
     var pendingUndo by remember { mutableStateOf<Pair<DownloadItem, Boolean>?>(null) }

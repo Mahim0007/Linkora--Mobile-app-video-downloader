@@ -174,4 +174,183 @@ class SocialFastExtractorTest {
             html,
         )
     }
+
+    // ---- Instagram target / media id / API JSON / escaped HTML ----
+
+    @Test
+    fun parsesInstagramTargetForAllPostForms() {
+        assertEquals(
+            "reel" to "AbC123xyz",
+            SocialFastExtractor.parseInstagramTarget(
+                "https://www.instagram.com/reel/AbC123xyz/?igsh=abc",
+            )?.let { it.kind to it.shortcode },
+        )
+        assertEquals(
+            "reel" to "AbC123xyz",
+            SocialFastExtractor.parseInstagramTarget(
+                "https://www.instagram.com/reels/AbC123xyz",
+            )?.let { it.kind to it.shortcode },
+        )
+        assertEquals(
+            "p" to "AbC123xyz",
+            SocialFastExtractor.parseInstagramTarget(
+                "https://www.instagram.com/p/AbC123xyz/",
+            )?.let { it.kind to it.shortcode },
+        )
+        assertEquals(
+            "p" to "AbC123xyz",
+            SocialFastExtractor.parseInstagramTarget(
+                "https://www.instagram.com/tv/AbC123xyz/",
+            )?.let { it.kind to it.shortcode },
+        )
+        // Share links have no id until the redirect is followed.
+        assertNull(
+            SocialFastExtractor.parseInstagramTarget(
+                "https://www.instagram.com/share/reel/BAxyz123/",
+            ),
+        )
+        assertNull(
+            SocialFastExtractor.parseInstagramTarget(
+                "https://www.instagram.com/share/BAxyz123/",
+            ),
+        )
+    }
+
+    @Test
+    fun instagramShortcodeMediaIdRoundTrip() {
+        val shortcodes = listOf(
+            "AbC123xyz", "Yv5Pcb2ZU36", "B8kQ1zXy-_9", "C1234567890",
+        )
+        for (sc in shortcodes) {
+            val id = SocialFastExtractor.instagramShortcodeToMediaId(sc)
+            assertEquals("media id for $sc", true, id != null && id.isNotBlank())
+            assertEquals(sc, SocialFastExtractor.instagramMediaIdToShortcode(id!!))
+        }
+        assertEquals("0", SocialFastExtractor.instagramShortcodeToMediaId("A"))
+        assertNull(SocialFastExtractor.instagramShortcodeToMediaId("bad!code"))
+        assertNull(SocialFastExtractor.instagramShortcodeToMediaId(""))
+        assertNull(SocialFastExtractor.instagramMediaIdToShortcode("not-a-number"))
+    }
+
+    @Test
+    fun parsesInstagramApiJsonWithVersionsAuthorCaption() {
+        val json = """
+            {"items":[{
+              "user":{"username":"nasa"},
+              "caption":{"text":"Hello from orbit\n#NASA"},
+              "video_duration":12.4,
+              "image_versions2":{"candidates":[{"url":"https:\/\/scontent.cdninstagram.com\/thumb.jpg"}]},
+              "video_versions":[
+                {"width":720,"height":1280,"url":"https:\/\/scontent.cdninstagram.com\/ig720.mp4?v=1\u0026a=2"},
+                {"width":1080,"height":1920,"url":"https:\/\/scontent.cdninstagram.com\/ig1080.mp4?v=1\u0026a=2"}
+              ]
+            }]}
+        """.trimIndent()
+        val plan = SocialFastExtractor.parseInstagramApiJson(
+            "https://www.instagram.com/reel/AbC123xyz/", json,
+        )
+        assertEquals("@nasa", plan.media.author)
+        assertEquals("Hello from orbit #NASA", plan.media.title)
+        assertEquals(12L, plan.media.durationSec)
+        assertEquals("https://scontent.cdninstagram.com/thumb.jpg", plan.media.thumbnailUrl)
+        assertEquals(2, plan.tracks.size)
+        assertEquals("ig-720p", plan.tracks[0].formatId)
+        assertEquals("ig-1080p", plan.tracks[1].formatId)
+        assertTrue(plan.media.formats.any { it.formatId == "ig-1080p" })
+    }
+
+    @Test
+    fun instagramApiJsonPhotoOnlyThrows() {
+        val json = """
+            {"items":[{"user":{"username":"nasa"},
+              "image_versions2":{"candidates":[{"url":"https://cdn/thumb.jpg"}]}}]}
+        """.trimIndent()
+        try {
+            SocialFastExtractor.parseInstagramApiJson(
+                "https://www.instagram.com/p/AbC123xyz/", json,
+            )
+            org.junit.Assert.fail("photo-only post should throw")
+        } catch (e: java.io.IOException) {
+            // expected: yt-dlp fallback handles non-video posts
+        }
+    }
+
+    @Test
+    fun instagramApiJsonCarouselUsesFirstVideo() {
+        val json = """
+            {"items":[{
+              "user":{"username":"creator"},
+              "carousel_media":[
+                {"image_versions2":{"candidates":[{"url":"https://cdn/photo.jpg"}]}},
+                {"video_versions":[{"width":720,"height":720,"url":"https://cdn/carousel.mp4"}]}
+              ]
+            }]}
+        """.trimIndent()
+        val plan = SocialFastExtractor.parseInstagramApiJson(
+            "https://www.instagram.com/p/AbC123xyz/", json,
+        )
+        assertEquals("https://cdn/carousel.mp4", plan.tracks[0].url)
+        assertEquals(720, plan.tracks[0].height)
+    }
+
+    @Test
+    fun parsesEscapedInstagramContextJson() {
+        // Instagram embeds media JSON inside a string with \" and \/ escapes.
+        val html = """
+            <html><head>
+            <meta property="og:title" content="Escaped Reel" />
+            <meta property="og:image" content="https://scontent.cdninstagram.com/t.jpg" />
+            </head><body>
+            <script>window.__additionalDataLoaded = {"contextJSON":
+              "{\"video_url\":\"https:\\/\\/scontent.cdninstagram.com\\/escaped.mp4?v=1\\u0026a=2\",\"owner\":{\"username\":\"tokyo\"}}"};
+            </script>
+            </body></html>
+        """.trimIndent()
+        val plan = SocialFastExtractor.parseOgVideoHtml(
+            "https://www.instagram.com/reel/AbC123xyz/",
+            Platform.INSTAGRAM,
+            html,
+        )
+        assertEquals("https://scontent.cdninstagram.com/escaped.mp4?v=1&a=2", plan.tracks[0].url)
+        assertEquals("@tokyo", plan.media.author)
+        assertTrue(plan.media.formats.isNotEmpty())
+    }
+
+    @Test
+    fun parsesEscapedInstagramVideoVersions() {
+        val html = """
+            <html><head><meta property="og:title" content="Escaped Versions" /></head>
+            <body><script>{"video_versions":[
+              {\"width\":720,\"height\":1280,\"url\":\"https:\\/\\/scontent.cdninstagram.com\\/v720.mp4\"},
+              {\"width\":1080,\"height\":1920,\"url\":\"https:\\/\\/scontent.cdninstagram.com\\/v1080.mp4\"}
+            ]}</script></body></html>
+        """.trimIndent()
+        val plan = SocialFastExtractor.parseOgVideoHtml(
+            "https://www.instagram.com/reel/AbC123xyz/",
+            Platform.INSTAGRAM,
+            html,
+        )
+        assertEquals(2, plan.tracks.size)
+        assertEquals(720, plan.tracks[0].height)
+        assertEquals(1080, plan.tracks[1].height)
+        assertEquals("https://scontent.cdninstagram.com/v720.mp4", plan.tracks[0].url)
+    }
+
+    @Test
+    fun parsesInstagramPlainVideoTag() {
+        val html = """
+            <html><head>
+            <meta property="og:title" content="Tag Reel" />
+            <meta property="og:video:height" content="720" />
+            <meta property="og:video:width" content="1280" />
+            </head><body><video src="https://scontent.cdninstagram.com/tag.mp4" playsinline></video></body></html>
+        """.trimIndent()
+        val plan = SocialFastExtractor.parseOgVideoHtml(
+            "https://www.instagram.com/reel/AbC123xyz/",
+            Platform.INSTAGRAM,
+            html,
+        )
+        assertEquals("https://scontent.cdninstagram.com/tag.mp4", plan.tracks[0].url)
+        assertEquals(720, plan.tracks[0].height)
+    }
 }

@@ -46,6 +46,8 @@ object Trimmer {
             val displayName: String,
             val location: String?,
             val inRingtonesFolder: Boolean,
+            /** True only when even public Download/Linkora was unavailable. */
+            val privateFallback: Boolean = false,
         ) : TrimResult
 
         data class Failed(val message: String) : TrimResult
@@ -74,9 +76,13 @@ object Trimmer {
     /** A unique key per trim run; pass it back to [cancel] on dismiss. */
     fun newJobKey(): Long = jobCounter.incrementAndGet()
 
-    /** Kill the FFmpeg process for [jobKey] (no-op when it already ended). */
+    /**
+     * Kill the FFmpeg process for [jobKey]. Also marks the job cancelled
+     * even when it has not started yet (sheet dismissed right after Save),
+     * so [execute] sees the flag as soon as it begins and does no work.
+     */
     fun cancel(jobKey: Long) {
-        if (jobKey in activeJobs) cancelledJobs.add(jobKey)
+        cancelledJobs.add(jobKey)
         running.remove(jobKey)?.let { runCatching { it.destroy() } }
     }
 
@@ -126,8 +132,10 @@ object Trimmer {
     ): TrimResult {
         val appContext = context.applicationContext
         activeJobs.add(jobKey)
-        cancelledJobs.remove(jobKey)
         try {
+            // Cancel can arrive before the IO coroutine reaches here
+            // (sheet closed right after tapping Save): honour it.
+            if (isCancelled(jobKey)) return TrimResult.Cancelled
             if (item.state != DownloadState.DONE) {
                 return TrimResult.Failed("This file is not saved yet.")
             }
@@ -261,7 +269,10 @@ object Trimmer {
         if (size > 0L && free < size + 16L * 1024L * 1024L) {
             throw IOException("Not enough free space to prepare this file.")
         }
-        val ext = item.ext.ifBlank { "mp4" }
+        // `ext` comes from DB/backup JSON: never trust it as part of a
+        // file name (path separators / ".." must not escape the job dir).
+        val ext = item.ext.lowercase()
+            .filter { it.isLetterOrDigit() }.take(8).ifEmpty { "mp4" }
         val out = File(jobDir, "input.$ext")
         val input = PublicDownloads.openInput(context, location)
             ?: throw IOException("Couldn't read this file.")
@@ -420,15 +431,40 @@ object Trimmer {
             return TrimResult.Ringtone(displayName, ringtoneLocation, true)
         }
         // Ringtones folder unavailable (e.g. legacy storage without
-        // permission): keep the ringtone as a normal saved file so the
-        // user still gets the audio instead of losing the work.
+        // permission). Try a normal public save so the MP3 still lands in
+        // Download/Linkora where the user can find it; only if that also
+        // fails keep it in the app-private folder so nothing is lost.
+        val publicStaging = DownloadItem(
+            id = 0L,
+            url = "",
+            title = "${item.title} ringtone",
+            author = item.author,
+            platform = item.platform,
+            kind = MediaKind.AUDIO,
+            formatLabel = "MP3 · 320 kbps",
+            ext = "mp3",
+            thumbnailUrl = item.thumbnailUrl,
+            totalBytes = outFile.length(),
+            downloadedBytes = outFile.length(),
+            state = DownloadState.DONE,
+            filePath = null,
+            createdAt = System.currentTimeMillis(),
+        )
+        val publicLocation = PublicDownloads.publish(context, outFile, publicStaging)
+        if (publicLocation != null) {
+            if (isCancelled(jobKey)) {
+                PublicDownloads.delete(context, publicLocation)
+                return TrimResult.Cancelled
+            }
+            return TrimResult.Ringtone(displayName, publicLocation, false, privateFallback = false)
+        }
         val fallback = publishFallback(context, outFile, item, ringtone = true)
             ?: return TrimResult.Failed("Couldn't save the ringtone.")
         if (isCancelled(jobKey)) {
             PublicDownloads.delete(context, fallback)
             return TrimResult.Cancelled
         }
-        return TrimResult.Ringtone(displayName, fallback, false)
+        return TrimResult.Ringtone(displayName, fallback, false, privateFallback = true)
     }
 
     private fun saveClip(

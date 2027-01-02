@@ -122,9 +122,12 @@ fun TrimSheet(
         endSec = (range.endMs / 1000L).toInt()
     }
     // Leaving the sheet mid-run (back, swipe, tab switch) must always kill
-    // FFmpeg so no temp file or half-published item is left behind.
+    // FFmpeg so no temp file or half-published item is left behind. Only a
+    // run that is still in flight is cancelled; a finished or never
+    // started run needs no cancel.
+    val runningNow by rememberUpdatedState(running)
     DisposableEffect(item.id) {
-        onDispose { Trimmer.cancel(jobKey) }
+        onDispose { if (runningNow) Trimmer.cancel(jobKey) }
     }
 
     fun applyRange(nextStart: Int, nextEnd: Int) {
@@ -169,10 +172,12 @@ fun TrimSheet(
                     "Clip saved · ${figmaBytes(result.sizeBytes)} · in Library",
                 )
                 is Trimmer.TrimResult.Ringtone -> onSaved(
-                    if (result.inRingtonesFolder) {
-                        "Ringtone saved. Set it in Settings → Sound → Phone ringtone."
-                    } else {
-                        "Ringtone saved to Download/Linkora."
+                    when {
+                        result.inRingtonesFolder ->
+                            "Ringtone saved. Set it in Settings → Sound → Phone ringtone."
+                        result.privateFallback ->
+                            "Ringtones folder unavailable — saved inside the app."
+                        else -> "Ringtone saved to Download/Linkora."
                     },
                 )
                 is Trimmer.TrimResult.Failed -> error = result.message

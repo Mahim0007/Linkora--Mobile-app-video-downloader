@@ -947,7 +947,7 @@ object OnDevice {
         if (SocialFastExtractor.supports(platform) &&
             "list=" !in normalized && "/playlist" !in normalized
         ) {
-            return runCatching {
+            return try {
                 val media = SocialFastExtractor.resolve(normalized, platform)
                 val ok = ResolveResult.Ok(media)
                 synchronized(cache) {
@@ -959,7 +959,15 @@ object OnDevice {
                         "${System.currentTimeMillis() - startedAt} ms",
                 )
                 ok
-            }.getOrNull()
+            } catch (e: Throwable) {
+                Log.i(
+                    "LinkoraEngine",
+                    "fast ${platform.name.lowercase()} failed in " +
+                        "${System.currentTimeMillis() - startedAt} ms: " +
+                        "${e.message}; falling back to yt-dlp",
+                )
+                null
+            }
         }
         return null
     }
@@ -1027,7 +1035,9 @@ object OnDevice {
             } catch (e: Throwable) {
                 Log.w(
                     "LinkoraEngine",
-                    "Social fast resolve failed for $fastPlatform; falling back to yt-dlp",
+                    "Social fast resolve failed for $fastPlatform in " +
+                        "${System.currentTimeMillis() - startedAt} ms " +
+                        "(${e.message}); falling back to yt-dlp",
                     e
                 )
             }
